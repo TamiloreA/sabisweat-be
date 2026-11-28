@@ -4,7 +4,7 @@
  * Supports user preferences for:
  * - Distance Unit: "Kilometres" | "Miles" (Default: "Kilometres")
  * - Energy Unit: "Calories" | "Kilojoules" (Default: "Calories")
- * - Start of Week: "Saturday" | "Sunday" | "Monday" (Default: "Saturday")
+ * - Start of Week: Standardized to "Monday" (Monday – Sunday)
  */
 
 export type DistanceUnit = 'Kilometres' | 'Miles';
@@ -20,7 +20,7 @@ export interface UserPreferences {
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   distanceUnit: 'Kilometres',
   energyUnit: 'Calories',
-  startOfWeek: 'Saturday',
+  startOfWeek: 'Monday',
 };
 
 export const VALID_DISTANCE_UNITS: DistanceUnit[] = ['Kilometres', 'Miles'];
@@ -83,7 +83,8 @@ export function mergeWithDefaultPreferences(prefs?: any): UserPreferences {
   return {
     distanceUnit: normalizeDistanceUnit(prefs.distanceUnit) || DEFAULT_USER_PREFERENCES.distanceUnit,
     energyUnit: normalizeEnergyUnit(prefs.energyUnit) || DEFAULT_USER_PREFERENCES.energyUnit,
-    startOfWeek: normalizeStartOfWeek(prefs.startOfWeek) || DEFAULT_USER_PREFERENCES.startOfWeek,
+    // Weeks are standardized to Monday – Sunday for all users
+    startOfWeek: 'Monday',
   };
 }
 
@@ -135,7 +136,8 @@ export function validateAndSanitizePreferencesUpdate(input: any): Partial<UserPr
         message: `Invalid startOfWeek: "${input.startOfWeek}". Must be one of: ${VALID_START_OF_WEEK.join(', ')}`,
       };
     }
-    updates.startOfWeek = normalized;
+    // Accept legacy client payloads gracefully while keeping weeks standardized to Monday
+    updates.startOfWeek = 'Monday';
   }
 
   if (Object.keys(updates).length === 0) {
@@ -151,10 +153,10 @@ export function validateAndSanitizePreferencesUpdate(input: any): Partial<UserPr
 
 /**
  * Resolves the start of week date (YYYY-MM-DD) for a given date and configured start day.
- * Default start day is Saturday.
+ * Default start day is Monday (Monday – Sunday).
  */
-export function resolveWeekStartDate(todayStr: string, startOfWeek: StartOfWeek = 'Saturday'): string {
-  const targetDay = START_OF_WEEK_DAYS[startOfWeek] ?? 6;
+export function resolveWeekStartDate(todayStr: string, startOfWeek: StartOfWeek = 'Monday'): string {
+  const targetDay = START_OF_WEEK_DAYS[startOfWeek] ?? 1;
   const d = new Date(todayStr + 'T00:00:00Z');
   const currentDay = d.getUTCDay();
   const diff = (currentDay - targetDay + 7) % 7;

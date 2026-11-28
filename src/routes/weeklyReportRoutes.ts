@@ -17,7 +17,7 @@ router.use(requireAuth);
  * /weekly-report:
  *   get:
  *     summary: Get weekly performance report
- *     description: Aggregates 7 days of activity starting from weekStartDate. If weekStartDate is omitted, resolves current week start based on user's startOfWeek preference (default Saturday).
+ *     description: Aggregates 7 days of activity (Monday – Sunday) starting from weekStartDate. If weekStartDate is omitted, resolves the Monday of the current week.
  *     tags: [WeeklyReport]
  *     security:
  *       - bearerAuth: []
@@ -28,7 +28,7 @@ router.use(requireAuth);
  *         schema:
  *           type: string
  *           format: date
- *         description: Start date of the week (YYYY-MM-DD). If omitted, resolves using user's startOfWeek preference.
+ *         description: Date within or at the start of the target Monday – Sunday week (YYYY-MM-DD). If omitted, resolves the current Monday.
  *         example: "2026-11-07"
  *       - in: query
  *         name: timezone

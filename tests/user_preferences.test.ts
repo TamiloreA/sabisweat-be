@@ -222,7 +222,7 @@ describe('User Preferences Model & Normalization', () => {
     expect(DEFAULT_USER_PREFERENCES).toEqual({
       distanceUnit: 'Kilometres',
       energyUnit: 'Calories',
-      startOfWeek: 'Saturday',
+      startOfWeek: 'Monday',
     });
   });
 
@@ -255,16 +255,16 @@ describe('User Preferences Model & Normalization', () => {
     expect(normalizeStartOfWeek('Wednesday')).toBeNull();
   });
 
-  it('should merge raw preferences with defaults', () => {
+  it('should merge raw preferences with defaults and standardize startOfWeek to Monday', () => {
     expect(mergeWithDefaultPreferences(null)).toEqual(DEFAULT_USER_PREFERENCES);
     expect(mergeWithDefaultPreferences(undefined)).toEqual(DEFAULT_USER_PREFERENCES);
     expect(mergeWithDefaultPreferences({})).toEqual(DEFAULT_USER_PREFERENCES);
     expect(mergeWithDefaultPreferences({ distanceUnit: 'Miles' })).toEqual({
       distanceUnit: 'Miles',
       energyUnit: 'Calories',
-      startOfWeek: 'Saturday',
+      startOfWeek: 'Monday',
     });
-    expect(mergeWithDefaultPreferences({ startOfWeek: 'Monday' })).toEqual({
+    expect(mergeWithDefaultPreferences({ startOfWeek: 'Saturday' })).toEqual({
       distanceUnit: 'Kilometres',
       energyUnit: 'Calories',
       startOfWeek: 'Monday',
@@ -280,7 +280,7 @@ describe('User Preferences Model & Normalization', () => {
     expect(valid).toEqual({
       distanceUnit: 'Miles',
       energyUnit: 'Kilojoules',
-      startOfWeek: 'Sunday',
+      startOfWeek: 'Monday',
     });
 
     expect(() => validateAndSanitizePreferencesUpdate({ distanceUnit: 'Lightyears' })).toThrow();
@@ -328,7 +328,7 @@ describe('User Controller & Service Integration', () => {
     expect(res.body.data.preferences).toBeDefined();
     expect(res.body.data.preferences.distanceUnit).toBe('Kilometres');
     expect(res.body.data.preferences.energyUnit).toBe('Calories');
-    expect(res.body.data.preferences.startOfWeek).toBe('Saturday');
+    expect(res.body.data.preferences.startOfWeek).toBe('Monday');
   });
 
   it('updatePreferences handler updates preferences according to contract', async () => {
@@ -350,7 +350,7 @@ describe('User Controller & Service Integration', () => {
     expect(res.body.data.preferences).toEqual({
       distanceUnit: 'Miles',
       energyUnit: 'Calories',
-      startOfWeek: 'Sunday',
+      startOfWeek: 'Monday',
     });
   });
 
@@ -448,8 +448,8 @@ describe('Weekly Report Alignment & Omitted weekStartDate', () => {
     expect(res.body.error).toBe('validation_error');
   });
 
-  it('respects user startOfWeek when set to Saturday', async () => {
-    // Set startOfWeek to Saturday
+  it('always aligns weekly report to Monday through Sunday regardless of legacy startOfWeek values', async () => {
+    // Even if a legacy profile or request sent Saturday or Sunday, weeks are standardized to Monday – Sunday
     await userService.updateUserPreferences('test-user-123', { startOfWeek: 'Saturday' });
 
     const req: any = {
@@ -462,40 +462,22 @@ describe('Weekly Report Alignment & Omitted weekStartDate', () => {
     await healthController.getWeeklyReport(req, res, next);
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.body.data.reportingPeriod.weekStartDate).toBe('2026-11-07');
-    expect(res.body.data.reportingPeriod.weekEndDate).toBe('2026-11-13');
-    expect(res.body.data.reportingPeriod.startOfWeek).toBe('Saturday');
+    // 2026-11-07 is Saturday -> aligns to Monday 2026-11-02 through Sunday 2026-11-08
+    expect(res.body.data.reportingPeriod.weekStartDate).toBe('2026-11-02');
+    expect(res.body.data.reportingPeriod.weekEndDate).toBe('2026-11-08');
+    expect(res.body.data.reportingPeriod.startOfWeek).toBe('Monday');
+    expect(res.body.data.dailyBreakdown[0].dayOfWeek).toBe('Mon');
+    expect(res.body.data.dailyBreakdown[6].dayOfWeek).toBe('Sun');
   });
 
-  it('respects user startOfWeek when set to Sunday (Sunday through Saturday)', async () => {
-    // Update preference to Sunday via controller
+  it('standardizes Monday through Sunday when startOfWeek was previously Sunday', async () => {
     const prefReq: any = {
       user: { id: 'test-user-123' },
       body: { startOfWeek: 'Sunday' },
     };
     const prefRes = createMockRes();
     await userController.updatePreferences(prefReq, prefRes, jest.fn());
-    expect(prefRes.body.data.preferences.startOfWeek).toBe('Sunday');
-
-    // Subsequent call to getWeeklyReport must automatically use Sunday
-    const req: any = {
-      user: { id: 'test-user-123' },
-      query: { weekStartDate: '2026-11-07', timezone: 'Africa/Lagos' },
-    };
-    const res = createMockRes();
-    const next = jest.fn();
-
-    await healthController.getWeeklyReport(req, res, next);
-
-    expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.body.data.reportingPeriod.weekStartDate).toBe('2026-11-01');
-    expect(res.body.data.reportingPeriod.weekEndDate).toBe('2026-11-07');
-    expect(res.body.data.reportingPeriod.startOfWeek).toBe('Sunday');
-  });
-
-  it('respects user startOfWeek when set to Monday (Monday through Sunday)', async () => {
-    // Update preference to Monday
-    await userService.updateUserPreferences('test-user-123', { startOfWeek: 'Monday' });
+    expect(prefRes.body.data.preferences.startOfWeek).toBe('Monday');
 
     const req: any = {
       user: { id: 'test-user-123' },
@@ -510,6 +492,66 @@ describe('Weekly Report Alignment & Omitted weekStartDate', () => {
     expect(res.body.data.reportingPeriod.weekStartDate).toBe('2026-11-02');
     expect(res.body.data.reportingPeriod.weekEndDate).toBe('2026-11-08');
     expect(res.body.data.reportingPeriod.startOfWeek).toBe('Monday');
+  });
+
+  it('aligns Monday through Sunday directly when Monday is provided', async () => {
+    await userService.updateUserPreferences('test-user-123', { startOfWeek: 'Monday' });
+
+    const req: any = {
+      user: { id: 'test-user-123' },
+      query: { weekStartDate: '2026-11-09', timezone: 'Africa/Lagos' },
+    };
+    const res = createMockRes();
+    const next = jest.fn();
+
+    await healthController.getWeeklyReport(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.body.data.reportingPeriod.weekStartDate).toBe('2026-11-09');
+    expect(res.body.data.reportingPeriod.weekEndDate).toBe('2026-11-15');
+    expect(res.body.data.reportingPeriod.startOfWeek).toBe('Monday');
+  });
+
+  it('compares exact same elapsed days across both weeks while a week is in progress', async () => {
+    // Freeze clock to Thursday 2026-11-12 (4 elapsed days in Mon 2026-11-09 .. Sun 2026-11-15)
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-12T12:00:00Z'));
+    const originalRows = [...mockDailySteps];
+    mockDailySteps.length = 0;
+    mockDailySteps.push(
+      // Prior week Mon-Thu: 20,000 steps total (16.0 km)
+      { date: '2026-11-02', steps: 5000, distance_km: 4.0, active_calories: 200, user_id: 'test-user-123' },
+      { date: '2026-11-03', steps: 5000, distance_km: 4.0, active_calories: 200, user_id: 'test-user-123' },
+      { date: '2026-11-04', steps: 5000, distance_km: 4.0, active_calories: 200, user_id: 'test-user-123' },
+      { date: '2026-11-05', steps: 5000, distance_km: 4.0, active_calories: 200, user_id: 'test-user-123' },
+      // Prior week Fri-Sun: huge 90,000 steps that MUST NOT be included in Mon-Thu comparison
+      { date: '2026-11-06', steps: 30000, distance_km: 24.0, active_calories: 900, user_id: 'test-user-123' },
+      { date: '2026-11-07', steps: 30000, distance_km: 24.0, active_calories: 900, user_id: 'test-user-123' },
+      { date: '2026-11-08', steps: 30000, distance_km: 24.0, active_calories: 900, user_id: 'test-user-123' },
+      // Current week Mon-Thu: 30,000 steps total (24.0 km) -> +50% vs prior Mon-Thu
+      { date: '2026-11-09', steps: 7500, distance_km: 6.0, active_calories: 300, user_id: 'test-user-123' },
+      { date: '2026-11-10', steps: 7500, distance_km: 6.0, active_calories: 300, user_id: 'test-user-123' },
+      { date: '2026-11-11', steps: 7500, distance_km: 6.0, active_calories: 300, user_id: 'test-user-123' },
+      { date: '2026-11-12', steps: 7500, distance_km: 6.0, active_calories: 300, user_id: 'test-user-123' }
+    );
+
+    try {
+      const report = await healthService.getWeeklyReport('test-user-123', '2026-11-09', 'UTC');
+      expect(report.reportingPeriod.isCurrentWeek).toBe(true);
+      expect(report.reportingPeriod.daysElapsed).toBe(4);
+      expect(report.summary.totalSteps).toBe(30000);
+      expect(report.comparison.hasPriorWeekBaseline).toBe(true);
+      expect(report.comparison.stepsChangePercent).toBe(50);
+      expect(report.comparison.distanceChangePercent).toBe(50);
+      // Fri-Sun should be flagged as upcoming/future
+      expect(report.dailyBreakdown[3].isFuture).toBe(false);
+      expect(report.dailyBreakdown[4].isFuture).toBe(true);
+      expect(report.dailyBreakdown[5].isFuture).toBe(true);
+      expect(report.dailyBreakdown[6].isFuture).toBe(true);
+    } finally {
+      mockDailySteps.length = 0;
+      mockDailySteps.push(...originalRows);
+      jest.useRealTimers();
+    }
   });
 });
 
@@ -568,7 +610,7 @@ describe('Onboarding & User Profile Endpoints Alignment', () => {
     expect(data.city).toBe('London');
     expect(data.preferences.distanceUnit).toBe('Miles');
     expect(data.preferences.energyUnit).toBe('Calories');
-    expect(data.preferences.startOfWeek).toBe('Sunday');
+    expect(data.preferences.startOfWeek).toBe('Monday');
     expect(data.leaderboardVisible).toBe(true);
     expect(data.sharingDefault).toBe(true);
   });
@@ -621,7 +663,7 @@ describe('Onboarding & User Profile Endpoints Alignment', () => {
     expect(res.body.data.specificSubgroup).toBe('Nigerian');
     expect(res.body.data.preferences).toBeDefined();
     expect(res.body.data.preferences.distanceUnit).toBe('Miles');
-    expect(res.body.data.preferences.startOfWeek).toBe('Sunday');
+    expect(res.body.data.preferences.startOfWeek).toBe('Monday');
   });
 
   it('GET /users/:id returns user profile by id in data', async () => {

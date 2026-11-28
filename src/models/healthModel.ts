@@ -69,6 +69,7 @@ export interface WeeklyReportDailyBreakdown {
   activeCalories: number;
   stepGoal?: number;
   isGoalMet: boolean;
+  isFuture?: boolean;
 }
 
 export interface WeeklyReportBestDay {

@@ -449,15 +449,15 @@ export const getWeeklyReport = async (
   let resolvedWeekStartDate = weekStartDate ? weekStartDate.trim() : '';
   if (!resolvedWeekStartDate) {
     const todayStr = getTodayInTimezone(timezone);
-    resolvedWeekStartDate = resolveWeekStartDate(todayStr, userPrefs.startOfWeek);
+    resolvedWeekStartDate = resolveWeekStartDate(todayStr, 'Monday');
   } else {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(resolvedWeekStartDate)) {
       const err: any = new Error('weekStartDate must be in YYYY-MM-DD format');
       err.status = 400;
       throw err;
     }
-    // Always align the week to the user's active startOfWeek preference
-    resolvedWeekStartDate = resolveWeekStartDate(resolvedWeekStartDate, userPrefs.startOfWeek);
+    // Reporting weeks are standardized to Monday – Sunday
+    resolvedWeekStartDate = resolveWeekStartDate(resolvedWeekStartDate, 'Monday');
   }
 
   const startDateObj = new Date(resolvedWeekStartDate + 'T00:00:00Z');
@@ -541,18 +541,21 @@ export const getWeeklyReport = async (
     const date = addDays(resolvedWeekStartDate, i);
     const dayDate = new Date(date + 'T00:00:00Z');
     const dayIdx = dayDate.getUTCDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
-    const rec = currentMap.get(date) || {
-      steps: 0,
-      distanceKm: 0,
-      activeCalories: 0,
-      stepGoal: null,
-    };
+    const isFuture = date > todayStr;
+    const rec = isFuture
+      ? { steps: 0, distanceKm: 0, activeCalories: 0, stepGoal: null }
+      : currentMap.get(date) || {
+          steps: 0,
+          distanceKm: 0,
+          activeCalories: 0,
+          stepGoal: null,
+        };
     const dayGoal = resolveGoalForDate(date, {
       daySnapshotGoal: rec.stepGoal,
       history: goalHistory,
       fallbackGoal: dailyGoalSteps,
     });
-    const isGoalMet = rec.steps >= dayGoal;
+    const isGoalMet = !isFuture && rec.steps >= dayGoal;
 
     const dayItem: WeeklyReportDailyBreakdown = {
       date,
@@ -562,11 +565,12 @@ export const getWeeklyReport = async (
       activeCalories: Math.round(rec.activeCalories),
       stepGoal: dayGoal,
       isGoalMet,
+      isFuture,
     };
 
     dailyBreakdown.push(dayItem);
 
-    if (rec.steps > dailyBreakdown[bestDayIndex].steps) {
+    if (!isFuture && rec.steps > dailyBreakdown[bestDayIndex].steps) {
       bestDayIndex = i;
     }
   }
