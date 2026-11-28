@@ -129,3 +129,35 @@ export interface WeeklyReportResponse {
   success: boolean;
   data: WeeklyReportData;
 }
+
+export interface WeeklyReportHistoryWeek {
+  weekStartDate: string; // YYYY-MM-DD (Monday)
+  weekEndDate: string; // YYYY-MM-DD (Sunday)
+  totalSteps: number;
+  totalDistanceKm: number;
+  daysGoalAchieved: number;
+  stepsChangePercent: number | null;
+  distanceChangePercent: number | null;
+  hasPriorWeekBaseline: boolean;
+  dailyGoalMet: boolean[]; // 7 booleans Mon..Sun
+}
+
+export interface WeeklyReportHistoryMonth {
+  monthKey: string; // YYYY-MM (grouped by the Monday the week starts)
+  monthLabel: string; // e.g. "November 2026"
+  weeks: WeeklyReportHistoryWeek[];
+}
+
+export interface WeeklyReportHistoryData {
+  nextReportAvailableAt: string; // Next Monday YYYY-MM-DD
+  isFirstWeekPending: boolean;
+  isMondayLocal: boolean;
+  latestWeekStartDate: string | null;
+  months: WeeklyReportHistoryMonth[];
+}
+
+export interface WeeklyReportHistoryResponse {
+  status: 'success' | 'error';
+  success: boolean;
+  data: WeeklyReportHistoryData;
+}

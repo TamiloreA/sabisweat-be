@@ -235,3 +235,34 @@ export const getWeeklyReport = async (req: AuthenticatedRequest, res: Response, 
   }
 };
 
+/**
+ * GET /health/reports/weekly/history
+ * Get completed weekly report archive grouped by month (Monday-start weeks)
+ */
+export const getWeeklyReportHistory = async (req: AuthenticatedRequest, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user?.id) {
+      res.status(401).json({ status: 'error', success: false, error: 'unauthorized', message: 'Not authenticated' });
+      return;
+    }
+
+    const timezone = typeof req.query.timezone === 'string' && req.query.timezone.trim()
+      ? req.query.timezone.trim()
+      : 'Africa/Lagos';
+
+    const data = await healthService.getWeeklyReportHistory(req.user.id, timezone);
+    res.status(200).json({ status: 'success', success: true, data });
+  } catch (error: any) {
+    if (error.status) {
+      res.status(error.status).json({
+        status: 'error',
+        success: false,
+        error: error.error || 'error',
+        message: error.message,
+      });
+      return;
+    }
+    next(error);
+  }
+};
+

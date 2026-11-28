@@ -176,7 +176,7 @@ export const notificationTemplates = {
     return {
       category: PUSH_CATEGORIES.DAILY_STEP_REMINDER,
       title: 'Your weekly movement report is ready',
-      body: 'Look how far you moved last week and check out your daily breakdown',
+      body: 'See your steps, distance and highlights from last week.',
       data: {
         screen: 'WeeklyReport',
         weekStartDate,

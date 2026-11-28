@@ -568,6 +568,51 @@ describe('Weekly Report Alignment & Omitted weekStartDate', () => {
       jest.useRealTimers();
     }
   });
+
+  it('getWeeklyReportHistory groups completed Monday–Sunday weeks by month and computes WoW deltas', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-11-28T12:00:00Z')); // Saturday Nov 28
+
+    const originalRows = [...mockDailySteps];
+    mockDailySteps.length = 0;
+    mockDailySteps.push(
+      // Week 26 Oct - 1 Nov (grouped in October 2026)
+      { user_id: 'test-user-123', date: '2026-10-26', steps: 10000, distance_km: 7.2, active_calories: 320 },
+      // Week 9 - 15 Nov (November 2026)
+      { user_id: 'test-user-123', date: '2026-11-10', steps: 12000, distance_km: 8.6, active_calories: 400 },
+      // Week 16 - 22 Nov (Latest completed week, November 2026)
+      { user_id: 'test-user-123', date: '2026-11-17', steps: 6000, distance_km: 4.3, active_calories: 210 },
+      // In-progress week (must be excluded from completed history)
+      { user_id: 'test-user-123', date: '2026-11-25', steps: 9000, distance_km: 6.4, active_calories: 300 }
+    );
+
+    try {
+      const history = await healthService.getWeeklyReportHistory('test-user-123', 'UTC');
+      expect(history.isFirstWeekPending).toBe(false);
+      expect(history.isMondayLocal).toBe(false);
+      expect(history.nextReportAvailableAt).toBe('2026-11-30');
+      expect(history.latestWeekStartDate).toBe('2026-11-16');
+
+      const nov = history.months.find((m) => m.monthKey === '2026-11');
+      const oct = history.months.find((m) => m.monthKey === '2026-10');
+      expect(nov?.monthLabel).toBe('November 2026');
+      expect(oct?.monthLabel).toBe('October 2026');
+
+      const latestWeek = nov?.weeks[0];
+      expect(latestWeek?.weekStartDate).toBe('2026-11-16');
+      expect(latestWeek?.weekEndDate).toBe('2026-11-22');
+      expect(latestWeek?.totalSteps).toBe(6000);
+      expect(latestWeek?.stepsChangePercent).toBe(-50);
+      expect(latestWeek?.dailyGoalMet).toHaveLength(7);
+
+      // 26 Oct - 1 Nov should live under October 2026 (grouped by weekStartDate)
+      expect(oct?.weeks.some((w) => w.weekStartDate === '2026-10-26')).toBe(true);
+    } finally {
+      mockDailySteps.length = 0;
+      mockDailySteps.push(...originalRows);
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('Onboarding & User Profile Endpoints Alignment', () => {

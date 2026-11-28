@@ -335,6 +335,7 @@ router.get('/today', healthController.getTodaySteps);
  *       401:
  *         description: Unauthorized
  */
+router.get('/reports/weekly/history', healthController.getWeeklyReportHistory);
 router.get('/reports/weekly', healthController.getWeeklyReport);
 
 export default router;

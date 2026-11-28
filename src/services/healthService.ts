@@ -3,6 +3,9 @@ import {
   WeeklyReportData,
   WeeklyReportDailyBreakdown,
   WeeklyReportBestDay,
+  WeeklyReportHistoryData,
+  WeeklyReportHistoryMonth,
+  WeeklyReportHistoryWeek,
   HealthHistoryAllResponse,
 } from '../models/healthModel';
 import {
@@ -755,6 +758,247 @@ export const getWeeklyReport = async (
     },
     badgesEarned,
     distanceEquivalent,
+  };
+};
+
+const MONTH_FULL_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+] as const;
+
+function formatMonthLabel(monthKey: string): string {
+  const [yearStr, monthStr] = monthKey.split('-');
+  const monthIdx = parseInt(monthStr, 10) - 1;
+  if (monthIdx >= 0 && monthIdx < 12 && yearStr) {
+    return `${MONTH_FULL_NAMES[monthIdx]} ${yearStr}`;
+  }
+  return monthKey;
+}
+
+/**
+ * Returns completed Monday–Sunday weekly reports grouped by the month each week starts,
+ * ordered newest month first and newest week first.
+ */
+export const getWeeklyReportHistory = async (
+  userId: string,
+  timezone: string = 'Africa/Lagos'
+): Promise<WeeklyReportHistoryData> => {
+  const todayStr = getTodayInTimezone(timezone);
+  const currentWeekMonday = resolveWeekStartDate(todayStr, 'Monday');
+  const lastCompletedWeekMonday = addDays(currentWeekMonday, -7);
+  const lastCompletedWeekSunday = addDays(currentWeekMonday, -1);
+  const nextReportAvailableAt = addDays(currentWeekMonday, 7);
+  const isMondayLocal = todayStr === currentWeekMonday;
+
+  // Fetch up to 53 weeks back (52 visible weeks + 1 extra week for prior-week baseline comparison)
+  const earliestQueryDate = addDays(lastCompletedWeekMonday, -53 * 7);
+
+  const [profileRes, goalHistory, stepsInitial] = await Promise.all([
+    supabase
+      .from('profiles')
+      .select('step_goal, finished_onboarded_at, created_at')
+      .eq('id', userId)
+      .maybeSingle(),
+    getStepGoalHistory(userId),
+    supabase
+      .from('daily_steps')
+      .select('date, steps, distance_km, step_goal')
+      .eq('user_id', userId)
+      .gte('date', earliestQueryDate)
+      .lte('date', lastCompletedWeekSunday)
+      .order('date', { ascending: true }),
+  ]);
+
+  const profile = profileRes.data;
+  const dailyGoalSteps = profile?.step_goal || 8000;
+
+  let stepRows: any[] | null = stepsInitial.data;
+  let stepError: any = stepsInitial.error;
+
+  if (stepError && isMissingColumnError(stepError, 'step_goal')) {
+    const fallback = await supabase
+      .from('daily_steps')
+      .select('date, steps, distance_km')
+      .eq('user_id', userId)
+      .gte('date', earliestQueryDate)
+      .lte('date', lastCompletedWeekSunday)
+      .order('date', { ascending: true });
+    stepRows = fallback.data;
+    stepError = fallback.error;
+  }
+
+  if (stepError) {
+    console.error('getWeeklyReportHistory stepRows error:', stepError);
+    throw { status: 500, error: 'server_error', message: 'Failed to fetch weekly report history' };
+  }
+
+  const dayMap = new Map<string, { steps: number; distanceKm: number; stepGoal: number | null }>();
+  let earliestDataDate: string | null = null;
+  let hasAnyCompletedStepData = false;
+
+  for (const r of stepRows ?? []) {
+    const steps = r.steps || 0;
+    const distanceKm = Number(r.distance_km || 0);
+    dayMap.set(r.date, {
+      steps,
+      distanceKm,
+      stepGoal: typeof r.step_goal === 'number' && r.step_goal > 0 ? Number(r.step_goal) : null,
+    });
+    if (steps > 0 || distanceKm > 0) {
+      hasAnyCompletedStepData = true;
+      if (!earliestDataDate || r.date < earliestDataDate) {
+        earliestDataDate = r.date;
+      }
+    }
+  }
+
+  const onboardingIso: string | null =
+    (profile as any)?.finished_onboarded_at ?? (profile as any)?.created_at ?? null;
+  const onboardingDateStr = onboardingIso
+    ? getLocalDateInTimezone(timezone, new Date(onboardingIso))
+    : null;
+
+  const isFirstWeekPending = Boolean(
+    onboardingDateStr &&
+      onboardingDateStr >= currentWeekMonday &&
+      !hasAnyCompletedStepData
+  );
+
+  if (isFirstWeekPending) {
+    return {
+      nextReportAvailableAt,
+      isFirstWeekPending: true,
+      isMondayLocal,
+      latestWeekStartDate: null,
+      months: [],
+    };
+  }
+
+  const onboardingWeekMonday =
+    onboardingDateStr && onboardingDateStr <= lastCompletedWeekSunday
+      ? resolveWeekStartDate(onboardingDateStr, 'Monday')
+      : null;
+
+  const earliestDataWeekMonday = earliestDataDate
+    ? resolveWeekStartDate(earliestDataDate, 'Monday')
+    : null;
+
+  const maxLookbackMonday = addDays(lastCompletedWeekMonday, -51 * 7);
+  let earliestWeekMonday = lastCompletedWeekMonday;
+  if (earliestDataWeekMonday && earliestDataWeekMonday < earliestWeekMonday) {
+    earliestWeekMonday = earliestDataWeekMonday;
+  }
+  if (onboardingWeekMonday && onboardingWeekMonday < earliestWeekMonday) {
+    earliestWeekMonday = onboardingWeekMonday;
+  }
+  if (earliestWeekMonday < maxLookbackMonday) {
+    earliestWeekMonday = maxLookbackMonday;
+  }
+
+  // Helper to aggregate a single Monday–Sunday week
+  const computeWeekTotals = (weekMonday: string) => {
+    let totalSteps = 0;
+    let totalDistanceRaw = 0;
+    let daysGoalAchieved = 0;
+    let hasRecords = false;
+    const dailyGoalMet: boolean[] = [];
+
+    for (let i = 0; i < 7; i++) {
+      const date = addDays(weekMonday, i);
+      const rec = dayMap.get(date);
+      const steps = rec?.steps ?? 0;
+      const distanceKm = rec?.distanceKm ?? 0;
+      if (rec) {
+        hasRecords = true;
+      }
+      const dayGoal = resolveGoalForDate(date, {
+        daySnapshotGoal: rec?.stepGoal ?? null,
+        history: goalHistory,
+        fallbackGoal: dailyGoalSteps,
+      });
+      const met = steps >= dayGoal;
+      dailyGoalMet.push(met);
+      if (met) daysGoalAchieved += 1;
+      totalSteps += steps;
+      totalDistanceRaw += distanceKm;
+    }
+
+    const totalDistanceKm = Math.round(totalDistanceRaw * 10) / 10;
+    return {
+      totalSteps,
+      totalDistanceKm,
+      daysGoalAchieved,
+      dailyGoalMet,
+      hasRecords,
+    };
+  };
+
+  // Build completed weeks from newest to oldest
+  const weekStartList: string[] = [];
+  let cursor = lastCompletedWeekMonday;
+  while (cursor >= earliestWeekMonday) {
+    weekStartList.push(cursor);
+    cursor = addDays(cursor, -7);
+  }
+
+  // Precompute totals for all candidate weeks + 1 extra prior week for baseline comparison
+  const totalsByMonday = new Map<string, ReturnType<typeof computeWeekTotals>>();
+  for (const monday of weekStartList) {
+    totalsByMonday.set(monday, computeWeekTotals(monday));
+  }
+  if (weekStartList.length > 0) {
+    const extraPriorMonday = addDays(weekStartList[weekStartList.length - 1], -7);
+    totalsByMonday.set(extraPriorMonday, computeWeekTotals(extraPriorMonday));
+  }
+
+  const monthMap = new Map<string, WeeklyReportHistoryWeek[]>();
+
+  for (const monday of weekStartList) {
+    const current = totalsByMonday.get(monday)!;
+    const isLatest = monday === lastCompletedWeekMonday;
+    const isAfterOnboarding = Boolean(onboardingWeekMonday && monday >= onboardingWeekMonday);
+
+    // Always include the latest completed week; for older weeks include if active or post-onboarding
+    if (!isLatest && !isAfterOnboarding && current.totalSteps === 0 && current.totalDistanceKm === 0) {
+      continue;
+    }
+
+    const priorMonday = addDays(monday, -7);
+    const prior = totalsByMonday.get(priorMonday);
+    const hasPriorWeekBaseline = Boolean(
+      prior && prior.hasRecords && (prior.totalSteps > 0 || prior.totalDistanceKm > 0)
+    );
+
+    const weekItem: WeeklyReportHistoryWeek = {
+      weekStartDate: monday,
+      weekEndDate: addDays(monday, 6),
+      totalSteps: current.totalSteps,
+      totalDistanceKm: current.totalDistanceKm,
+      daysGoalAchieved: current.daysGoalAchieved,
+      stepsChangePercent: prior ? calcChangePercent(current.totalSteps, prior.totalSteps) : null,
+      distanceChangePercent: prior ? calcChangePercent(current.totalDistanceKm, prior.totalDistanceKm) : null,
+      hasPriorWeekBaseline,
+      dailyGoalMet: current.dailyGoalMet,
+    };
+
+    const monthKey = monday.slice(0, 7); // Grouped by the Monday the week starts
+    const bucket = monthMap.get(monthKey) ?? [];
+    bucket.push(weekItem);
+    monthMap.set(monthKey, bucket);
+  }
+
+  const months: WeeklyReportHistoryMonth[] = Array.from(monthMap.entries()).map(([monthKey, weeks]) => ({
+    monthKey,
+    monthLabel: formatMonthLabel(monthKey),
+    weeks,
+  }));
+
+  return {
+    nextReportAvailableAt,
+    isFirstWeekPending: false,
+    isMondayLocal,
+    latestWeekStartDate: lastCompletedWeekMonday,
+    months,
   };
 };
 

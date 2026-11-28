@@ -288,6 +288,7 @@ describe('Notification Event Handlers', () => {
         expect.objectContaining({
           userId: 'user-1',
           title: 'Your weekly movement report is ready',
+          body: 'See your steps, distance and highlights from last week.',
           idempotencyKey: 'weekly_report_ready:user-1:2026-11-23',
           data: expect.objectContaining({
             screen: 'WeeklyReport',
