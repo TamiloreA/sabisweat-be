@@ -512,6 +512,21 @@ describe('Weekly Report Alignment & Omitted weekStartDate', () => {
     expect(res.body.data.reportingPeriod.startOfWeek).toBe('Monday');
   });
 
+  it('defaults omitted weekStartDate to the most recently completed Monday – Sunday week', async () => {
+    // Freeze clock to Saturday 2026-11-28 -> last completed week is Mon 2026-11-16 .. Sun 2026-11-22
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-28T15:00:00Z'));
+    try {
+      const report = await healthService.getWeeklyReport('test-user-123', undefined, 'UTC');
+      expect(report.reportingPeriod.weekStartDate).toBe('2026-11-16');
+      expect(report.reportingPeriod.weekEndDate).toBe('2026-11-22');
+      expect(report.reportingPeriod.isCurrentWeek).toBe(false);
+      expect(report.reportingPeriod.daysElapsed).toBe(7);
+      expect(report.reportingPeriod.nextReportAvailableAt).toBe('2026-11-30');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('compares exact same elapsed days across both weeks while a week is in progress', async () => {
     // Freeze clock to Thursday 2026-11-12 (4 elapsed days in Mon 2026-11-09 .. Sun 2026-11-15)
     jest.useFakeTimers().setSystemTime(new Date('2026-11-12T12:00:00Z'));

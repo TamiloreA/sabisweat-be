@@ -80,6 +80,13 @@ jest.mock('../src/config/database', () => ({
             return { data: null, error: null };
           },
           eq: (col2: string, val2: any) => ({
+            then: (resolve: any) => {
+              if (table === 'user_devices') {
+                const rows = mockUserDevices.filter((x) => x[col] === val && x[col2] === val2);
+                return resolve({ data: rows, error: null });
+              }
+              return resolve({ data: [], error: null });
+            },
             maybeSingle: async () => {
               if (table === 'notifications') {
                 const n = mockNotifications.find((x) => x[col] === val && x[col2] === val2);
@@ -251,6 +258,52 @@ describe('Notification Event Handlers', () => {
 
       const res = await eventService.disburseChallengeRewards('c-active');
       expect(res.disbursedCount).toBe(0);
+      expect(dispatchSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('processWeeklyReportReadyJob', () => {
+    it('dispatches Monday morning push at 8:00 AM local time and stays silent at midnight or non-Monday', async () => {
+      mockUserDevices.push({
+        user_id: 'user-1',
+        timezone: 'UTC',
+        is_active: true,
+        notifications_enabled: true,
+      });
+
+      // Monday 00:05 UTC -> should NOT send at midnight
+      const midnightRes = await eventService.processWeeklyReportReadyJob(new Date('2026-11-30T00:05:00Z'));
+      expect(midnightRes.sent).toBe(0);
+      expect(dispatchSpy).not.toHaveBeenCalled();
+
+      // Sunday 08:15 UTC -> should NOT send on Sunday
+      const sundayRes = await eventService.processWeeklyReportReadyJob(new Date('2026-11-29T08:15:00Z'));
+      expect(sundayRes.sent).toBe(0);
+      expect(dispatchSpy).not.toHaveBeenCalled();
+
+      // Monday 08:15 UTC -> SHOULD send once for completed week 2026-11-23
+      const mondayMorningRes = await eventService.processWeeklyReportReadyJob(new Date('2026-11-30T08:15:00Z'));
+      expect(mondayMorningRes.sent).toBe(1);
+      expect(dispatchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'user-1',
+          title: 'Your weekly movement report is ready',
+          idempotencyKey: 'weekly_report_ready:user-1:2026-11-23',
+          data: expect.objectContaining({
+            screen: 'WeeklyReport',
+            weekStartDate: '2026-11-23',
+          }),
+        })
+      );
+
+      // Re-running in the same hour is idempotent (no duplicate push)
+      mockNotifications.push({
+        user_id: 'user-1',
+        idempotency_key: 'weekly_report_ready:user-1:2026-11-23',
+      });
+      dispatchSpy.mockClear();
+      const duplicateRes = await eventService.processWeeklyReportReadyJob(new Date('2026-11-30T08:45:00Z'));
+      expect(duplicateRes.sent).toBe(0);
       expect(dispatchSpy).not.toHaveBeenCalled();
     });
   });

@@ -11,6 +11,7 @@ import { deactivateInvalidToken } from './deviceService';
 import {
   processStepCheckInJob,
   processChallengeEndingSoonJob,
+  processWeeklyReportReadyJob,
 } from './notificationEventService';
 
 const TABLE_SCHEDULES = 'notification_schedules';
@@ -264,13 +265,15 @@ export async function runAllCronTasks(now: Date = new Date()): Promise<{
   receipts: { checked: number; ok: number; failed: number; deactivatedTokens: number };
   stepCheckIns: { evaluated: number; sent: number };
   challengeEndingSoon: { challengesChecked: number; sent: number };
+  weeklyReportReady: { evaluated: number; sent: number };
 }> {
-  const [schedules, receipts, stepCheckIns, challengeEndingSoon] = await Promise.all([
+  const [schedules, receipts, stepCheckIns, challengeEndingSoon, weeklyReportReady] = await Promise.all([
     processScheduledNotifications(),
     processPendingReceipts(),
     processStepCheckInJob(now),
     processChallengeEndingSoonJob(now),
+    processWeeklyReportReadyJob(now),
   ]);
 
-  return { schedules, receipts, stepCheckIns, challengeEndingSoon };
+  return { schedules, receipts, stepCheckIns, challengeEndingSoon, weeklyReportReady };
 }

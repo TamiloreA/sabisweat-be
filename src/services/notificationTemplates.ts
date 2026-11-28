@@ -169,6 +169,22 @@ export const notificationTemplates = {
     };
   },
 
+  /**
+   * 6. Weekly Movement Report Ready — Monday Morning (8:00 AM Local Time)
+   */
+  weeklyReportReady(weekStartDate: string): NotificationPayloadTemplate {
+    return {
+      category: PUSH_CATEGORIES.DAILY_STEP_REMINDER,
+      title: 'Your weekly movement report is ready',
+      body: 'Look how far you moved last week and check out your daily breakdown',
+      data: {
+        screen: 'WeeklyReport',
+        weekStartDate,
+        deepLink: 'sabisweat://weekly-report',
+      },
+    };
+  },
+
   // ─── Module 2: Challenges Engine ───────────────────────────────────
 
   /**

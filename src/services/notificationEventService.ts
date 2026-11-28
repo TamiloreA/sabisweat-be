@@ -251,6 +251,63 @@ export async function processMorningKickoffJob(now: Date = new Date()): Promise<
 }
 
 /**
+ * Sends Monday morning "Your weekly movement report is ready" notifications (8:00 AM local time).
+ * Uses user local timezone so notifications arrive Monday morning rather than midnight.
+ */
+export async function processWeeklyReportReadyJob(
+  now: Date = new Date()
+): Promise<{ evaluated: number; sent: number }> {
+  const { data: devices, error } = await supabase
+    .from(TABLE_USER_DEVICES)
+    .select('user_id, timezone')
+    .eq('is_active', true)
+    .eq('notifications_enabled', true);
+
+  if (error || !devices || devices.length === 0) {
+    return { evaluated: 0, sent: 0 };
+  }
+
+  const userTimezoneMap = new Map<string, string>();
+  for (const d of devices) {
+    if (!userTimezoneMap.has(d.user_id)) {
+      userTimezoneMap.set(d.user_id, d.timezone || 'Africa/Lagos');
+    }
+  }
+
+  let sent = 0;
+  for (const [userId, tz] of userTimezoneMap.entries()) {
+    const local = getLocalParts(now, tz);
+    const localDateObj = new Date(`${local.dateStr}T00:00:00Z`);
+    const isMonday = localDateObj.getUTCDay() === 1;
+
+    // Fire only on Monday during the 8:00 AM local hour (08:00 - 08:59)
+    if (!isMonday || local.hour !== 8) continue;
+
+    // Previous Monday is the completed week start date
+    const prevMondayObj = new Date(localDateObj.getTime() - 7 * 86400000);
+    const completedWeekStart = prevMondayObj.toISOString().slice(0, 10);
+
+    const idempotencyKey = `weekly_report_ready:${userId}:${completedWeekStart}`;
+    const already = await hasNotification(userId, idempotencyKey);
+    if (already) continue;
+
+    const payload = notificationTemplates.weeklyReportReady(completedWeekStart);
+    await dispatchNotification({
+      userId,
+      type: payload.category,
+      title: payload.title,
+      body: payload.body,
+      data: payload.data,
+      idempotencyKey,
+    });
+
+    sent++;
+  }
+
+  return { evaluated: userTimezoneMap.size, sent };
+}
+
+/**
  * Evaluates Streak at Risk (8:30 PM local time) for all eligible users
  */
 export async function processStreakAtRiskJob(now: Date = new Date()): Promise<{ evaluated: number; sent: number }> {

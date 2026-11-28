@@ -436,20 +436,25 @@ export const getWeeklyReport = async (
   timezone: string = 'Africa/Lagos',
   deviceRegion?: string
 ): Promise<WeeklyReportData> => {
-  // Fetch step goal, country, and preferences from user's profile
+  // Fetch step goal, country, preferences, and onboarding dates from user's profile
   const { data: profile } = await supabase
     .from('profiles')
-    .select('step_goal, preferences, country')
+    .select('step_goal, preferences, country, finished_onboarded_at, created_at')
     .eq('id', userId)
     .maybeSingle();
 
   const userPrefs = mergeWithDefaultPreferences(profile?.preferences);
   const dailyGoalSteps = profile?.step_goal || 8000;
 
+  const todayStr = getTodayInTimezone(timezone);
+  const currentWeekMonday = resolveWeekStartDate(todayStr, 'Monday');
+  const lastCompletedWeekMonday = addDays(currentWeekMonday, -7);
+  const nextReportAvailableAt = addDays(currentWeekMonday, 7);
+
   let resolvedWeekStartDate = weekStartDate ? weekStartDate.trim() : '';
   if (!resolvedWeekStartDate) {
-    const todayStr = getTodayInTimezone(timezone);
-    resolvedWeekStartDate = resolveWeekStartDate(todayStr, 'Monday');
+    // Default to the most recently completed Monday – Sunday week
+    resolvedWeekStartDate = lastCompletedWeekMonday;
   } else {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(resolvedWeekStartDate)) {
       const err: any = new Error('weekStartDate must be in YYYY-MM-DD format');
@@ -469,8 +474,6 @@ export const getWeeklyReport = async (
 
   const weekEndDate = addDays(resolvedWeekStartDate, 6);
   const priorWeekStartDate = addDays(resolvedWeekStartDate, -7);
-
-  const todayStr = getTodayInTimezone(timezone);
 
   let isCurrentWeek = false;
   let daysElapsed = 7;
@@ -703,6 +706,18 @@ export const getWeeklyReport = async (
     console.warn('[healthService] Error resolving weekly distance equivalent:', err);
   }
 
+  const onboardingIso: string | null =
+    (profile as any)?.finished_onboarded_at ?? (profile as any)?.created_at ?? null;
+  const onboardingDateStr = onboardingIso
+    ? getLocalDateInTimezone(timezone, new Date(onboardingIso))
+    : null;
+  const isFirstWeekPending = Boolean(
+    onboardingDateStr &&
+      onboardingDateStr >= currentWeekMonday &&
+      resolvedWeekStartDate === lastCompletedWeekMonday &&
+      totalSteps === 0
+  );
+
   return {
     reportingPeriod: {
       weekStartDate: resolvedWeekStartDate,
@@ -710,6 +725,8 @@ export const getWeeklyReport = async (
       isCurrentWeek,
       daysElapsed,
       startOfWeek: userPrefs.startOfWeek,
+      isFirstWeekPending,
+      nextReportAvailableAt,
     },
     summary: {
       totalSteps,

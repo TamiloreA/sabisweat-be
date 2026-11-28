@@ -36,6 +36,8 @@ export interface WeeklyReportReportingPeriod {
   isCurrentWeek: boolean;
   daysElapsed: number;
   startOfWeek?: string;
+  isFirstWeekPending?: boolean;
+  nextReportAvailableAt?: string;
 }
 
 export interface WeeklyReportSummary {
