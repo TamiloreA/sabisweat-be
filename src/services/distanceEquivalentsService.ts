@@ -28,7 +28,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'lekki_ikoyi_link_bridge',
     name: 'Lekki-Ikoyi Link Bridge',
-    phrase: 'the length of the Lekki-Ikoyi Link Bridge',
+    phrase: 'the length of Lekki-Ikoyi Link Bridge',
     city: 'Lagos',
     country_codes: ['NG'],
     region: 'Africa',
@@ -40,7 +40,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'third_mainland_bridge',
     name: 'Third Mainland Bridge',
-    phrase: 'the length of the Third Mainland Bridge',
+    phrase: 'the length of Third Mainland Bridge',
     city: 'Lagos',
     country_codes: ['NG'],
     region: 'Africa',
@@ -52,7 +52,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: '6th_october_bridge',
     name: '6th October Bridge',
-    phrase: 'the length of the 6th October Bridge',
+    phrase: 'the length of 6th October Bridge',
     city: 'Cairo',
     country_codes: ['EG'],
     region: 'Africa',
@@ -64,7 +64,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'victoria_falls_bridge',
     name: 'Victoria Falls Bridge',
-    phrase: 'the length of the Victoria Falls Bridge',
+    phrase: 'the length of Victoria Falls Bridge',
     city: 'Zambia / Zimbabwe',
     country_codes: ['ZM', 'ZW'],
     region: 'Africa',
@@ -76,7 +76,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'dubai_marina_walk',
     name: 'Dubai Marina Walk',
-    phrase: 'the full Dubai Marina Walk',
+    phrase: 'along Dubai Marina Walk',
     city: 'Dubai',
     country_codes: ['AE'],
     region: 'Middle East',
@@ -88,7 +88,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'doha_corniche',
     name: 'Doha Corniche',
-    phrase: 'the full Doha Corniche',
+    phrase: 'along the Doha Corniche',
     city: 'Doha',
     country_codes: ['QA'],
     region: 'Middle East',
@@ -112,7 +112,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'champs_elysees',
     name: 'Champs-Élysées',
-    phrase: 'the length of the Champs-Élysées',
+    phrase: 'down the Champs-Élysées',
     city: 'Paris',
     country_codes: ['FR'],
     region: 'Europe',
@@ -124,7 +124,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'la_rambla',
     name: 'La Rambla',
-    phrase: 'the length of La Rambla',
+    phrase: 'along La Rambla',
     city: 'Barcelona',
     country_codes: ['ES'],
     region: 'Europe',
@@ -148,7 +148,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'marina_bay_waterfront_promenade',
     name: 'Marina Bay Waterfront Promenade',
-    phrase: 'the Marina Bay Waterfront Promenade',
+    phrase: 'around Marina Bay Waterfront Promenade',
     city: 'Singapore',
     country_codes: ['SG'],
     region: 'Asia',
@@ -160,7 +160,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'bandra_worli_sea_link',
     name: 'Bandra-Worli Sea Link',
-    phrase: 'the length of the Bandra-Worli Sea Link',
+    phrase: 'the length of Bandra-Worli Sea Link',
     city: 'Mumbai',
     country_codes: ['IN'],
     region: 'Asia',
@@ -196,7 +196,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'bondi_to_coogee_coastal_walk',
     name: 'Bondi to Coogee Coastal Walk',
-    phrase: 'the Bondi to Coogee Coastal Walk',
+    phrase: 'the distance from Bondi to Coogee',
     city: 'Sydney',
     country_codes: ['AU'],
     region: 'Oceania',
@@ -208,7 +208,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'race_5k',
     name: '5K',
-    phrase: 'a 5K',
+    phrase: 'the distance of a 5K',
     city: 'Global',
     country_codes: [],
     region: 'Race',
@@ -220,7 +220,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'race_10k',
     name: '10K',
-    phrase: 'a 10K',
+    phrase: 'the distance of a 10K',
     city: 'Global',
     country_codes: [],
     region: 'Race',
@@ -232,7 +232,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'race_half_marathon',
     name: 'Half marathon',
-    phrase: 'a half marathon',
+    phrase: 'the distance of a half marathon',
     city: 'Global',
     country_codes: [],
     region: 'Race',
@@ -244,7 +244,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'race_marathon',
     name: 'Marathon',
-    phrase: 'a marathon',
+    phrase: 'the distance of a marathon',
     city: 'Global',
     country_codes: [],
     region: 'Race',
@@ -256,7 +256,7 @@ export const LAUNCH_DISTANCE_EQUIVALENTS: DistanceEquivalentConfig[] = [
   {
     id: 'race_100k',
     name: '100K',
-    phrase: 'a 100K',
+    phrase: 'the distance of a 100K',
     city: 'Global',
     country_codes: [],
     region: 'Race',
