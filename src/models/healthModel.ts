@@ -35,6 +35,8 @@ export interface WeeklyReportReportingPeriod {
   weekEndDate: string;
   isCurrentWeek: boolean;
   daysElapsed: number;
+  eligibleDays?: number;
+  isJoiningWeek?: boolean;
   startOfWeek?: string;
   isFirstWeekPending?: boolean;
   nextReportAvailableAt?: string;
@@ -72,6 +74,7 @@ export interface WeeklyReportDailyBreakdown {
   stepGoal?: number;
   isGoalMet: boolean;
   isFuture?: boolean;
+  isPreJoin?: boolean;
 }
 
 export interface WeeklyReportBestDay {
@@ -136,10 +139,13 @@ export interface WeeklyReportHistoryWeek {
   totalSteps: number;
   totalDistanceKm: number;
   daysGoalAchieved: number;
+  eligibleDays: number; // 7 for full weeks, 1..7 for the user's joining week
+  isJoiningWeek?: boolean;
   stepsChangePercent: number | null;
   distanceChangePercent: number | null;
   hasPriorWeekBaseline: boolean;
   dailyGoalMet: boolean[]; // 7 booleans Mon..Sun
+  dailyEligible?: boolean[]; // 7 booleans Mon..Sun (false for pre-join days)
 }
 
 export interface WeeklyReportHistoryMonth {

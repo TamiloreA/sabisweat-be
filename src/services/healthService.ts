@@ -540,15 +540,28 @@ export const getWeeklyReport = async (
   const dayOfWeekShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const dayOfWeekLong = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
+  const onboardingIso: string | null =
+    (profile as any)?.finished_onboarded_at ?? (profile as any)?.created_at ?? null;
+  const onboardingDateStr = onboardingIso
+    ? getLocalDateInTimezone(timezone, new Date(onboardingIso))
+    : null;
+  const isJoiningWeek = Boolean(
+    onboardingDateStr &&
+      onboardingDateStr >= resolvedWeekStartDate &&
+      onboardingDateStr <= weekEndDate
+  );
+
   const dailyBreakdown: WeeklyReportDailyBreakdown[] = [];
-  let bestDayIndex = 0;
+  let bestDayIndex = -1;
 
   for (let i = 0; i < 7; i++) {
     const date = addDays(resolvedWeekStartDate, i);
     const dayDate = new Date(date + 'T00:00:00Z');
     const dayIdx = dayDate.getUTCDay(); // 0 = Sun, 1 = Mon, ..., 6 = Sat
     const isFuture = date > todayStr;
-    const rec = isFuture
+    const isPreJoin = Boolean(onboardingDateStr && date < onboardingDateStr);
+    const isExcluded = isFuture || isPreJoin;
+    const rec = isExcluded
       ? { steps: 0, distanceKm: 0, activeCalories: 0, stepGoal: null }
       : currentMap.get(date) || {
           steps: 0,
@@ -561,7 +574,7 @@ export const getWeeklyReport = async (
       history: goalHistory,
       fallbackGoal: dailyGoalSteps,
     });
-    const isGoalMet = !isFuture && rec.steps >= dayGoal;
+    const isGoalMet = !isExcluded && rec.steps >= dayGoal;
 
     const dayItem: WeeklyReportDailyBreakdown = {
       date,
@@ -572,56 +585,69 @@ export const getWeeklyReport = async (
       stepGoal: dayGoal,
       isGoalMet,
       isFuture,
+      isPreJoin,
     };
 
     dailyBreakdown.push(dayItem);
 
-    if (!isFuture && rec.steps > dailyBreakdown[bestDayIndex].steps) {
+    if (!isExcluded && (bestDayIndex === -1 || rec.steps > dailyBreakdown[bestDayIndex].steps)) {
       bestDayIndex = i;
     }
   }
 
+  const resolvedBestDayIndex = bestDayIndex === -1 ? 0 : bestDayIndex;
   const totalSteps = dailyBreakdown.reduce((sum, d) => sum + d.steps, 0);
   const totalDistanceKm = Math.round(dailyBreakdown.reduce((sum, d) => sum + d.distanceKm, 0) * 10) / 10;
   const totalActiveCalories = Math.round(dailyBreakdown.reduce((sum, d) => sum + d.activeCalories, 0));
   const daysGoalAchieved = dailyBreakdown.filter(d => d.isGoalMet).length;
+  const eligibleDays = dailyBreakdown.filter(d => !d.isFuture && !d.isPreJoin).length;
 
-  const bestDayDate = new Date(dailyBreakdown[bestDayIndex].date + 'T00:00:00Z');
+  const bestDayDate = new Date(dailyBreakdown[resolvedBestDayIndex].date + 'T00:00:00Z');
   const bestDayIdx = bestDayDate.getUTCDay();
   const bestDay: WeeklyReportBestDay = {
-    date: dailyBreakdown[bestDayIndex].date,
+    date: dailyBreakdown[resolvedBestDayIndex].date,
     dayOfWeek: dayOfWeekLong[bestDayIdx],
-    steps: dailyBreakdown[bestDayIndex].steps,
+    steps: dailyBreakdown[resolvedBestDayIndex].steps,
   };
 
-  const dailyAverageSteps = daysElapsed > 0 ? Math.round(totalSteps / daysElapsed) : 0;
+  const dailyAverageSteps = eligibleDays > 0 ? Math.round(totalSteps / eligibleDays) : 0;
 
-  // Comparison with prior week
+  // Comparison with prior week (no prior baseline exists for a user's joining week or earlier)
   const compDays = isCurrentWeek ? Math.max(1, daysElapsed) : 7;
   const priorCompEnd = addDays(priorWeekStartDate, compDays - 1);
-
-  const { data: priorRecords, error: priorError } = await supabase
-    .from('daily_steps')
-    .select('date, steps, distance_km, active_calories')
-    .eq('user_id', userId)
-    .gte('date', priorWeekStartDate)
-    .lte('date', priorCompEnd);
-
-  if (priorError) {
-    console.error('getWeeklyReport priorRecords error:', priorError);
-    throw { status: 500, error: 'server_error', message: 'Failed to fetch prior week records' };
-  }
+  const canComparePriorWeek = !(onboardingDateStr && resolvedWeekStartDate <= onboardingDateStr);
 
   let priorSteps = 0;
   let priorDistance = 0;
   let priorCalories = 0;
   let hasPriorRecords = false;
 
-  for (const r of priorRecords ?? []) {
-    hasPriorRecords = true;
-    priorSteps += r.steps || 0;
-    priorDistance += Number(r.distance_km || 0);
-    priorCalories += Number(r.active_calories || 0);
+  if (canComparePriorWeek) {
+    const effectivePriorStart =
+      onboardingDateStr && priorWeekStartDate < onboardingDateStr
+        ? onboardingDateStr
+        : priorWeekStartDate;
+
+    if (effectivePriorStart <= priorCompEnd) {
+      const { data: priorRecords, error: priorError } = await supabase
+        .from('daily_steps')
+        .select('date, steps, distance_km, active_calories')
+        .eq('user_id', userId)
+        .gte('date', effectivePriorStart)
+        .lte('date', priorCompEnd);
+
+      if (priorError) {
+        console.error('getWeeklyReport priorRecords error:', priorError);
+        throw { status: 500, error: 'server_error', message: 'Failed to fetch prior week records' };
+      }
+
+      for (const r of priorRecords ?? []) {
+        hasPriorRecords = true;
+        priorSteps += r.steps || 0;
+        priorDistance += Number(r.distance_km || 0);
+        priorCalories += Number(r.active_calories || 0);
+      }
+    }
   }
 
   const currentCompSlice = dailyBreakdown.slice(0, compDays);
@@ -629,7 +655,10 @@ export const getWeeklyReport = async (
   const currentCompDistance = currentCompSlice.reduce((sum, d) => sum + d.distanceKm, 0);
   const currentCompCalories = currentCompSlice.reduce((sum, d) => sum + d.activeCalories, 0);
 
-  const hasPriorWeekBaseline = hasPriorRecords && (priorSteps > 0 || priorDistance > 0 || priorCalories > 0);
+  const hasPriorWeekBaseline =
+    canComparePriorWeek &&
+    hasPriorRecords &&
+    (priorSteps > 0 || priorDistance > 0 || priorCalories > 0);
 
   const stepsChangePercent = calcChangePercent(currentCompSteps, priorSteps);
   const distanceChangePercent = calcChangePercent(currentCompDistance, priorDistance);
@@ -709,16 +738,10 @@ export const getWeeklyReport = async (
     console.warn('[healthService] Error resolving weekly distance equivalent:', err);
   }
 
-  const onboardingIso: string | null =
-    (profile as any)?.finished_onboarded_at ?? (profile as any)?.created_at ?? null;
-  const onboardingDateStr = onboardingIso
-    ? getLocalDateInTimezone(timezone, new Date(onboardingIso))
-    : null;
   const isFirstWeekPending = Boolean(
     onboardingDateStr &&
       onboardingDateStr >= currentWeekMonday &&
-      resolvedWeekStartDate === lastCompletedWeekMonday &&
-      totalSteps === 0
+      resolvedWeekStartDate === lastCompletedWeekMonday
   );
 
   return {
@@ -727,6 +750,8 @@ export const getWeeklyReport = async (
       weekEndDate,
       isCurrentWeek,
       daysElapsed,
+      eligibleDays,
+      isJoiningWeek,
       startOfWeek: userPrefs.startOfWeek,
       isFirstWeekPending,
       nextReportAvailableAt,
@@ -790,8 +815,8 @@ export const getWeeklyReportHistory = async (
   const nextReportAvailableAt = addDays(currentWeekMonday, 7);
   const isMondayLocal = todayStr === currentWeekMonday;
 
-  // Fetch up to 53 weeks back (52 visible weeks + 1 extra week for prior-week baseline comparison)
-  const earliestQueryDate = addDays(lastCompletedWeekMonday, -53 * 7);
+  // Fetch up to 3 years of completed daily_steps so existing users see full history since joining
+  const earliestQueryDate = addDays(lastCompletedWeekMonday, -157 * 7);
 
   const [profileRes, goalHistory, stepsInitial] = await Promise.all([
     supabase
@@ -834,7 +859,6 @@ export const getWeeklyReportHistory = async (
 
   const dayMap = new Map<string, { steps: number; distanceKm: number; stepGoal: number | null }>();
   let earliestDataDate: string | null = null;
-  let hasAnyCompletedStepData = false;
 
   for (const r of stepRows ?? []) {
     const steps = r.steps || 0;
@@ -845,7 +869,6 @@ export const getWeeklyReportHistory = async (
       stepGoal: typeof r.step_goal === 'number' && r.step_goal > 0 ? Number(r.step_goal) : null,
     });
     if (steps > 0 || distanceKm > 0) {
-      hasAnyCompletedStepData = true;
       if (!earliestDataDate || r.date < earliestDataDate) {
         earliestDataDate = r.date;
       }
@@ -858,10 +881,9 @@ export const getWeeklyReportHistory = async (
     ? getLocalDateInTimezone(timezone, new Date(onboardingIso))
     : null;
 
+  // Users who joined during the current in-progress week have no completed Sabi Sweat report yet
   const isFirstWeekPending = Boolean(
-    onboardingDateStr &&
-      onboardingDateStr >= currentWeekMonday &&
-      !hasAnyCompletedStepData
+    onboardingDateStr && onboardingDateStr >= currentWeekMonday
   );
 
   if (isFirstWeekPending) {
@@ -883,28 +905,38 @@ export const getWeeklyReportHistory = async (
     ? resolveWeekStartDate(earliestDataDate, 'Monday')
     : null;
 
-  const maxLookbackMonday = addDays(lastCompletedWeekMonday, -51 * 7);
-  let earliestWeekMonday = lastCompletedWeekMonday;
-  if (earliestDataWeekMonday && earliestDataWeekMonday < earliestWeekMonday) {
-    earliestWeekMonday = earliestDataWeekMonday;
-  }
-  if (onboardingWeekMonday && onboardingWeekMonday < earliestWeekMonday) {
-    earliestWeekMonday = onboardingWeekMonday;
+  const maxLookbackMonday = addDays(lastCompletedWeekMonday, -155 * 7);
+  // Start report history strictly from the week the user joined & set their step goal
+  let earliestWeekMonday = onboardingWeekMonday ?? earliestDataWeekMonday ?? lastCompletedWeekMonday;
+  if (earliestWeekMonday > lastCompletedWeekMonday) {
+    earliestWeekMonday = lastCompletedWeekMonday;
   }
   if (earliestWeekMonday < maxLookbackMonday) {
     earliestWeekMonday = maxLookbackMonday;
   }
 
-  // Helper to aggregate a single Monday–Sunday week
+  // Helper to aggregate a single Monday–Sunday week (excluding pre-join days on joining week)
   const computeWeekTotals = (weekMonday: string) => {
     let totalSteps = 0;
     let totalDistanceRaw = 0;
     let daysGoalAchieved = 0;
+    let eligibleDays = 0;
     let hasRecords = false;
     const dailyGoalMet: boolean[] = [];
+    const dailyEligible: boolean[] = [];
 
     for (let i = 0; i < 7; i++) {
       const date = addDays(weekMonday, i);
+      const isPreJoin = Boolean(onboardingDateStr && date < onboardingDateStr);
+      if (isPreJoin) {
+        dailyEligible.push(false);
+        dailyGoalMet.push(false);
+        continue;
+      }
+
+      dailyEligible.push(true);
+      eligibleDays += 1;
+
       const rec = dayMap.get(date);
       const steps = rec?.steps ?? 0;
       const distanceKm = rec?.distanceKm ?? 0;
@@ -928,12 +960,14 @@ export const getWeeklyReportHistory = async (
       totalSteps,
       totalDistanceKm,
       daysGoalAchieved,
+      eligibleDays,
       dailyGoalMet,
+      dailyEligible,
       hasRecords,
     };
   };
 
-  // Build completed weeks from newest to oldest
+  // Build completed weeks from newest to oldest starting at the user's joining week
   const weekStartList: string[] = [];
   let cursor = lastCompletedWeekMonday;
   while (cursor >= earliestWeekMonday) {
@@ -941,12 +975,12 @@ export const getWeeklyReportHistory = async (
     cursor = addDays(cursor, -7);
   }
 
-  // Precompute totals for all candidate weeks + 1 extra prior week for baseline comparison
+  // Precompute totals for all candidate weeks + 1 extra prior week if no onboarding cutoff exists
   const totalsByMonday = new Map<string, ReturnType<typeof computeWeekTotals>>();
   for (const monday of weekStartList) {
     totalsByMonday.set(monday, computeWeekTotals(monday));
   }
-  if (weekStartList.length > 0) {
+  if (!onboardingWeekMonday && weekStartList.length > 0) {
     const extraPriorMonday = addDays(weekStartList[weekStartList.length - 1], -7);
     totalsByMonday.set(extraPriorMonday, computeWeekTotals(extraPriorMonday));
   }
@@ -955,30 +989,44 @@ export const getWeeklyReportHistory = async (
 
   for (const monday of weekStartList) {
     const current = totalsByMonday.get(monday)!;
+    const weekEndDate = addDays(monday, 6);
     const isLatest = monday === lastCompletedWeekMonday;
-    const isAfterOnboarding = Boolean(onboardingWeekMonday && monday >= onboardingWeekMonday);
+    const isJoiningWeek = Boolean(
+      onboardingDateStr && onboardingDateStr >= monday && onboardingDateStr <= weekEndDate
+    );
+    const isPostJoin = Boolean(onboardingWeekMonday && monday >= onboardingWeekMonday);
 
-    // Always include the latest completed week; for older weeks include if active or post-onboarding
-    if (!isLatest && !isAfterOnboarding && current.totalSteps === 0 && current.totalDistanceKm === 0) {
+    // Include every completed week from the user's joining week onward; if onboarding date is absent, keep active weeks
+    if (!isLatest && !isPostJoin && current.totalSteps === 0 && current.totalDistanceKm === 0) {
       continue;
     }
 
     const priorMonday = addDays(monday, -7);
-    const prior = totalsByMonday.get(priorMonday);
+    const prior = isJoiningWeek ? undefined : totalsByMonday.get(priorMonday);
     const hasPriorWeekBaseline = Boolean(
-      prior && prior.hasRecords && (prior.totalSteps > 0 || prior.totalDistanceKm > 0)
+      !isJoiningWeek &&
+        prior &&
+        prior.hasRecords &&
+        (prior.totalSteps > 0 || prior.totalDistanceKm > 0)
     );
 
     const weekItem: WeeklyReportHistoryWeek = {
       weekStartDate: monday,
-      weekEndDate: addDays(monday, 6),
+      weekEndDate,
       totalSteps: current.totalSteps,
       totalDistanceKm: current.totalDistanceKm,
       daysGoalAchieved: current.daysGoalAchieved,
-      stepsChangePercent: prior ? calcChangePercent(current.totalSteps, prior.totalSteps) : null,
-      distanceChangePercent: prior ? calcChangePercent(current.totalDistanceKm, prior.totalDistanceKm) : null,
+      eligibleDays: current.eligibleDays,
+      isJoiningWeek,
+      stepsChangePercent:
+        !isJoiningWeek && prior ? calcChangePercent(current.totalSteps, prior.totalSteps) : null,
+      distanceChangePercent:
+        !isJoiningWeek && prior
+          ? calcChangePercent(current.totalDistanceKm, prior.totalDistanceKm)
+          : null,
       hasPriorWeekBaseline,
       dailyGoalMet: current.dailyGoalMet,
+      dailyEligible: current.dailyEligible,
     };
 
     const monthKey = monday.slice(0, 7); // Grouped by the Monday the week starts

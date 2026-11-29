@@ -613,6 +613,60 @@ describe('Weekly Report Alignment & Omitted weekStartDate', () => {
       jest.useRealTimers();
     }
   });
+
+  it('starts report history from joining week and counts only eligible days on joining week', async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(new Date('2026-11-28T12:00:00Z')); // Saturday Nov 28; profile onboarded Thu 2026-10-01
+
+    const originalRows = [...mockDailySteps];
+    mockDailySteps.length = 0;
+    mockDailySteps.push(
+      // Pre-signup synced week (must be completely excluded from history)
+      { user_id: 'test-user-123', date: '2026-09-22', steps: 15000, distance_km: 10.5, active_calories: 500 },
+      // Pre-join days inside joining week 2026-09-28..2026-10-04 (Mon-Wed must be excluded!)
+      { user_id: 'test-user-123', date: '2026-09-29', steps: 12000, distance_km: 8.4, active_calories: 400 },
+      // Eligible joining-week days (Thu Oct 1 .. Sun Oct 4 -> 4 eligible days, 2 goals met at 8000 goal)
+      { user_id: 'test-user-123', date: '2026-10-01', steps: 9000, distance_km: 6.3, active_calories: 310 },
+      { user_id: 'test-user-123', date: '2026-10-02', steps: 4000, distance_km: 2.8, active_calories: 150 },
+      { user_id: 'test-user-123', date: '2026-10-03', steps: 11000, distance_km: 7.7, active_calories: 380 }
+    );
+
+    try {
+      const history = await healthService.getWeeklyReportHistory('test-user-123', 'UTC');
+      const allWeeks = history.months.flatMap((m) => m.weeks);
+      // Pre-signup week 2026-09-21 must not appear
+      expect(allWeeks.some((w) => w.weekStartDate === '2026-09-21')).toBe(false);
+
+      // Joining week 2026-09-28 must be the earliest week with 4 eligible days & 2 goals met
+      const joiningHistoryWeek = allWeeks.find((w) => w.weekStartDate === '2026-09-28');
+      expect(joiningHistoryWeek).toBeDefined();
+      expect(joiningHistoryWeek?.isJoiningWeek).toBe(true);
+      expect(joiningHistoryWeek?.eligibleDays).toBe(4);
+      expect(joiningHistoryWeek?.daysGoalAchieved).toBe(2);
+      expect(joiningHistoryWeek?.totalSteps).toBe(24000); // Excludes Sep 29 (12,000)
+      expect(joiningHistoryWeek?.hasPriorWeekBaseline).toBe(false);
+      expect(joiningHistoryWeek?.dailyEligible).toEqual([false, false, false, true, true, true, true]);
+
+      // Full report for the joining week also respects eligibleDays = 4 and isPreJoin
+      const joiningReport = await healthService.getWeeklyReport('test-user-123', '2026-09-28', 'UTC');
+      expect(joiningReport.reportingPeriod.isJoiningWeek).toBe(true);
+      expect(joiningReport.reportingPeriod.eligibleDays).toBe(4);
+      expect(joiningReport.summary.totalSteps).toBe(24000);
+      expect(joiningReport.summary.daysGoalAchieved).toBe(2);
+      expect(joiningReport.highlights.dailyAverageSteps).toBe(6000); // 24000 / 4 eligible days
+      expect(joiningReport.comparison.hasPriorWeekBaseline).toBe(false);
+      expect(joiningReport.dailyBreakdown[0].isPreJoin).toBe(true);
+      expect(joiningReport.dailyBreakdown[1].isPreJoin).toBe(true);
+      expect(joiningReport.dailyBreakdown[1].steps).toBe(0);
+      expect(joiningReport.dailyBreakdown[2].isPreJoin).toBe(true);
+      expect(joiningReport.dailyBreakdown[3].isPreJoin).toBe(false);
+      expect(joiningReport.dailyBreakdown[3].steps).toBe(9000);
+    } finally {
+      mockDailySteps.length = 0;
+      mockDailySteps.push(...originalRows);
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('Onboarding & User Profile Endpoints Alignment', () => {
