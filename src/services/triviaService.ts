@@ -22,6 +22,38 @@ const PROFILES_TABLE = 'profiles';
 
 const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
+const MONTH_SHORT_NAMES = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+] as const;
+
+const WEEKDAY_SHORT_TRIVIA = ['Sun', 'Mon', 'Tue', 'Wed', 'Thur', 'Fri', 'Sat'] as const;
+
+/**
+ * Computes the 1-based week-of-month (Week 1..5) from a round's start date so trivia
+ * week numbering restarts at Week 1 at the start of every calendar month.
+ */
+function resolveMonthlyWeekNumber(startsAt: string | null | undefined): number | null {
+  if (!startsAt) return null;
+  const d = new Date(startsAt);
+  if (Number.isNaN(d.getTime())) return null;
+  return Math.ceil(d.getUTCDate() / 7);
+}
+
+function formatMonthlyWeekLabel(startsAt: string | null | undefined, fallback?: string | null): string {
+  if (startsAt) {
+    const d = new Date(startsAt);
+    if (!Number.isNaN(d.getTime())) {
+      const weekNum = Math.ceil(d.getUTCDate() / 7);
+      const dayName = WEEKDAY_SHORT_TRIVIA[d.getUTCDay()];
+      const dayNum = d.getUTCDate();
+      const monthName = MONTH_SHORT_NAMES[d.getUTCMonth()];
+      return `Week ${weekNum} · ${dayName} ${dayNum} ${monthName}`;
+    }
+  }
+  return fallback || 'This week';
+}
+
 export function isRoundClosed(round: { status?: string; closes_at: string }, now: Date = new Date()): boolean {
   if (round.status === 'closed' || round.status === 'archived') return true;
   const closesMs = new Date(round.closes_at).getTime();
@@ -158,10 +190,11 @@ function mapRoundSummary(
       : 0;
 
   const pointsPerQuestion = round.points_per_question ?? 20;
+  const monthlyWeekNumber = resolveMonthlyWeekNumber(round.starts_at) ?? round.week_number ?? null;
   const summary: TriviaRoundSummary = {
     id: round.id,
-    weekLabel: round.week_label || 'THIS WEEK',
-    weekNumber: round.week_number ?? null,
+    weekLabel: formatMonthlyWeekLabel(round.starts_at, round.week_label),
+    weekNumber: monthlyWeekNumber,
     title: round.title,
     subtitle: round.subtitle || '',
     questionCount,
@@ -229,25 +262,26 @@ export async function getTriviaOverview(
     .in('status', ['published', 'closed'])
     .lte('starts_at', now.toISOString())
     .order('starts_at', { ascending: false })
-    .limit(10);
+    .limit(52);
 
   if (error) {
     if (isMissingTableError(error)) {
-      return { currentRound: null, previousRound: null };
+      return { currentRound: null, previousRound: null, pastRounds: [] };
     }
     throw error;
   }
 
   if (!rounds?.length) {
-    return { currentRound: null, previousRound: null };
+    return { currentRound: null, previousRound: null, pastRounds: [] };
   }
 
   // Prefer the newest currently open round as currentRound; otherwise the newest closed round
   const openRound = rounds.find((r: any) => !isRoundClosed(r, now));
   const currentRow = openRound ?? rounds[0];
   const previousRow = rounds.find((r: any) => r.id !== currentRow.id && isRoundClosed(r, now)) ?? null;
+  const closedRows = rounds.filter((r: any) => isRoundClosed(r, now));
 
-  const targetIds = [currentRow.id, ...(previousRow ? [previousRow.id] : [])];
+  const targetIds = Array.from(new Set(rounds.map((r: any) => r.id)));
 
   const [questionsRes, submissionsRes] = await Promise.all([
     supabase.from(QUESTIONS_TABLE).select('id, round_id').in('round_id', targetIds),
@@ -294,6 +328,7 @@ export async function getTriviaOverview(
   return {
     currentRound: buildSummary(currentRow),
     previousRound: previousRow ? buildSummary(previousRow) : null,
+    pastRounds: closedRows.map(buildSummary),
   };
 }
 
@@ -838,14 +873,15 @@ export async function getTriviaLeaderboard(
     .eq('round_id', round.id)
     .eq('status', 'submitted');
 
-  const weekLabel = round.week_number ? `Week ${round.week_number}` : (round.week_label || 'This week');
+  const monthlyWeekNumber = resolveMonthlyWeekNumber(round.starts_at) ?? round.week_number ?? null;
+  const weekLabel = formatMonthlyWeekLabel(round.starts_at, round.week_label);
 
   if (!closed) {
     return {
       scope: 'week',
       roundId: round.id,
       weekLabel,
-      weekNumber: round.week_number ?? null,
+      weekNumber: monthlyWeekNumber,
       isLocked: true,
       closesAt: round.closes_at,
       participantCount: participantCountRes ?? 0,

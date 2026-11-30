@@ -52,6 +52,7 @@ export interface TriviaRoundSummary {
 export interface TriviaOverviewResponse {
   currentRound: TriviaRoundSummary | null;
   previousRound: TriviaRoundSummary | null;
+  pastRounds?: TriviaRoundSummary[];
 }
 
 export interface TriviaRoundDetailResponse {
