@@ -78,6 +78,13 @@ const MONTH_NAMES = [
   { long: 'December', short: 'Dec' },
 ];
 
+const LEADING_MONTH_NAME_REGEX =
+  /^(?:january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?\s+/i;
+
+function stripLeadingMonthName(title: string): string {
+  return title.replace(LEADING_MONTH_NAME_REGEX, '').trim();
+}
+
 function getMonthInfo(year: number, monthIndex: number) {
   const mm = String(monthIndex + 1).padStart(2, '0');
   const monthPeriod = `${year}-${mm}`;
@@ -497,7 +504,7 @@ export async function evaluateAchievements(
             target_value: t.threshold,
             month_period: month.monthPeriod,
             metadata: {
-              title: `${month.longName} ${t.label} steps`,
+              title: `${t.label} steps`,
               subtitle: month.subtitle,
               tier: t.tier,
             },
@@ -513,7 +520,7 @@ export async function evaluateAchievements(
 
       monthlyItems.push({
         id: badgeId,
-        title: `${month.longName} ${t.label} steps`,
+        title: `${t.label} steps`,
         subtitle: month.subtitle,
         month: month.monthPeriod,
         threshold: t.threshold,
@@ -529,9 +536,13 @@ export async function evaluateAchievements(
   for (const a of rawAchievements) {
     if (a.category === 'monthly_badge' && a.earned_at && !emittedBadgeIds.has(a.badge_key)) {
       const meta = (a.metadata && typeof a.metadata === 'object') ? a.metadata : {};
+      const cleanedTitle =
+        typeof meta.title === 'string' && meta.title.trim()
+          ? stripLeadingMonthName(meta.title)
+          : '';
       monthlyItems.push({
         id: a.badge_key,
-        title: meta.title || `Monthly ${a.badge_key}`,
+        title: cleanedTitle || `Monthly ${a.badge_key}`,
         subtitle: meta.subtitle || 'Monthly Milestone',
         month: a.month_period || a.earned_at.slice(0, 7),
         threshold: a.target_value || 0,
