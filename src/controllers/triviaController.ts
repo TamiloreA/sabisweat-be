@@ -92,14 +92,19 @@ export const getResults = async (req: Request, res: Response, next: NextFunction
 
 export const getLeaderboard = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const scope = req.query.scope === 'all_time' ? 'all_time' : 'week';
+    const rawScope = req.query.scope;
+    const scope: 'week' | 'month' | 'all_time' =
+      rawScope === 'all_time' ? 'all_time' : rawScope === 'month' ? 'month' : 'week';
     const roundId = typeof req.query.roundId === 'string' && req.query.roundId.trim()
       ? req.query.roundId.trim()
       : undefined;
+    const monthRaw = typeof req.query.month === 'string' ? req.query.month.trim() : '';
+    const month = /^\d{4}-\d{2}$/.test(monthRaw) ? monthRaw : undefined;
     const data = await triviaService.getTriviaLeaderboard(
       scope,
       req.user?.sub || req.user?.id,
-      roundId
+      roundId,
+      month
     );
     res.status(200).json({ success: true, data });
   } catch (error) {

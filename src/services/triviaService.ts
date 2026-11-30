@@ -687,24 +687,51 @@ export async function getTriviaResults(
   };
 }
 
+const MONTH_FULL_NAMES_TRIVIA = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+] as const;
+
+function formatTriviaMonthLabel(monthKey: string): string {
+  const [y, m] = monthKey.split('-');
+  const idx = parseInt(m, 10) - 1;
+  if (idx >= 0 && idx < 12 && y) {
+    return `${MONTH_FULL_NAMES_TRIVIA[idx]} ${y}`;
+  }
+  return monthKey;
+}
+
 export async function getTriviaLeaderboard(
-  scope: 'week' | 'all_time',
+  scope: 'week' | 'month' | 'all_time',
   userId?: string,
   roundId?: string,
+  month?: string,
   now: Date = new Date()
 ): Promise<TriviaLeaderboardResponse> {
-  if (scope === 'all_time') {
+  if (scope === 'all_time' || scope === 'month') {
+    const targetMonthKey =
+      scope === 'month'
+        ? month && /^\d{4}-\d{2}$/.test(month)
+          ? month
+          : now.toISOString().slice(0, 7)
+        : null;
+    const monthLabel = targetMonthKey ? formatTriviaMonthLabel(targetMonthKey) : null;
+    const emptyLabel = scope === 'month' ? (monthLabel || 'This month') : 'All time';
+
     const { data: closedRounds, error: roundsErr } = await supabase
       .from(ROUNDS_TABLE)
-      .select('id, points_per_question, status, closes_at')
+      .select('id, points_per_question, status, starts_at, closes_at')
       .in('status', ['published', 'closed']);
 
     if (roundsErr) {
       if (isMissingTableError(roundsErr)) {
         return {
-          scope: 'all_time',
+          scope,
           roundId: null,
-          weekLabel: 'All time',
+          monthKey: targetMonthKey,
+          monthLabel,
+          roundsCompleted: 0,
+          weekLabel: emptyLabel,
           weekNumber: null,
           isLocked: false,
           closesAt: null,
@@ -717,15 +744,24 @@ export async function getTriviaLeaderboard(
       throw roundsErr;
     }
 
-    const revealedRoundIds = (closedRounds ?? [])
-      .filter((r: any) => isRoundClosed(r, now))
-      .map((r: any) => r.id);
+    const revealedRounds = (closedRounds ?? []).filter((r: any) => {
+      if (!isRoundClosed(r, now)) return false;
+      if (targetMonthKey) {
+        const startMonth = typeof r.starts_at === 'string' ? r.starts_at.slice(0, 7) : '';
+        return startMonth === targetMonthKey;
+      }
+      return true;
+    });
+    const revealedRoundIds = revealedRounds.map((r: any) => r.id);
 
     if (revealedRoundIds.length === 0) {
       return {
-        scope: 'all_time',
+        scope,
         roundId: null,
-        weekLabel: 'All time',
+        monthKey: targetMonthKey,
+        monthLabel,
+        roundsCompleted: 0,
+        weekLabel: emptyLabel,
         weekNumber: null,
         isLocked: false,
         closesAt: null,
@@ -799,9 +835,12 @@ export async function getTriviaLeaderboard(
     const currentUserEntry = standings.find((s) => s.isCurrentUser) ?? null;
 
     return {
-      scope: 'all_time',
+      scope,
       roundId: null,
-      weekLabel: 'All time',
+      monthKey: targetMonthKey,
+      monthLabel,
+      roundsCompleted: revealedRoundIds.length,
+      weekLabel: emptyLabel,
       weekNumber: null,
       isLocked: false,
       closesAt: null,

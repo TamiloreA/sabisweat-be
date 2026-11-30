@@ -88,9 +88,14 @@ export interface TriviaStandingEntry {
   isCurrentUser: boolean;
 }
 
+export type TriviaLeaderboardScope = 'week' | 'month' | 'all_time';
+
 export interface TriviaLeaderboardResponse {
-  scope: 'week' | 'all_time';
+  scope: TriviaLeaderboardScope;
   roundId: string | null;
+  monthKey?: string | null;
+  monthLabel?: string | null;
+  roundsCompleted?: number;
   weekLabel: string;
   weekNumber: number | null;
   isLocked: boolean;
