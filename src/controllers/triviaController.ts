@@ -121,9 +121,24 @@ export const createAdminRound = async (req: Request, res: Response, next: NextFu
   }
 };
 
-export const listAdminRounds = async (_req: Request, res: Response, next: NextFunction) => {
+export const listAdminRounds = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const data = await triviaService.listAdminTriviaRounds();
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : undefined;
+    const month = typeof req.query.month === 'string' ? req.query.month.trim() : undefined;
+    const data = await triviaService.listAdminTriviaRounds({ status, month });
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    handleKnownError(error, res, next);
+  }
+};
+
+export const getAdminRoundById = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const data = await triviaService.getAdminTriviaRoundById(req.params.id);
+    if (!data) {
+      res.status(404).json({ success: false, message: 'Trivia round not found' });
+      return;
+    }
     res.status(200).json({ success: true, data });
   } catch (error) {
     handleKnownError(error, res, next);

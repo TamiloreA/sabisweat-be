@@ -980,7 +980,7 @@ export async function getTriviaLeaderboard(
     scope: 'week',
     roundId: round.id,
     weekLabel,
-    weekNumber: round.week_number ?? null,
+    weekNumber: monthlyWeekNumber,
     isLocked: false,
     closesAt: round.closes_at,
     participantCount: standings.length,
@@ -991,6 +991,8 @@ export async function getTriviaLeaderboard(
 }
 
 // ─── Admin Portal Upload & Management ───────────────────────────────────────
+
+const VALID_TRIVIA_STATUSES = new Set(['draft', 'published', 'closed', 'archived']);
 
 function validateAdminQuestions(questions: AdminCreateTriviaQuestionInput[]) {
   if (!Array.isArray(questions) || questions.length === 0) {
@@ -1041,17 +1043,30 @@ export async function createAdminTriviaRound(
     throw { status: 400, message: 'Invalid startsAt ISO timestamp' };
   }
 
+  if (closesDate.getTime() <= startsDate.getTime()) {
+    throw { status: 400, message: 'closesAt must be after startsAt' };
+  }
+
+  const status = input.status || 'published';
+  if (!VALID_TRIVIA_STATUSES.has(status)) {
+    throw { status: 400, message: "status must be one of 'draft', 'published', 'closed', or 'archived'" };
+  }
+
   const validatedQuestions = validateAdminQuestions(input.questions);
   const durationHours =
     typeof input.durationHours === 'number' && input.durationHours > 0
       ? Math.round(input.durationHours)
       : Math.max(1, Math.round((closesDate.getTime() - startsDate.getTime()) / (1000 * 60 * 60)));
 
+  const startsIso = startsDate.toISOString();
+  const autoWeekNumber = resolveMonthlyWeekNumber(startsIso);
+  const autoWeekLabel = formatMonthlyWeekLabel(startsIso, 'This week');
+
   const { data: round, error: roundErr } = await supabase
     .from(ROUNDS_TABLE)
     .insert({
-      week_label: input.weekLabel?.trim() || 'THIS WEEK',
-      week_number: typeof input.weekNumber === 'number' ? input.weekNumber : null,
+      week_label: input.weekLabel?.trim() || autoWeekLabel,
+      week_number: typeof input.weekNumber === 'number' ? input.weekNumber : autoWeekNumber,
       title: input.title.trim(),
       subtitle: input.subtitle?.trim() || '',
       duration_hours: durationHours,
@@ -1059,9 +1074,9 @@ export async function createAdminTriviaRound(
         typeof input.pointsPerQuestion === 'number' && input.pointsPerQuestion > 0
           ? Math.round(input.pointsPerQuestion)
           : 20,
-      starts_at: startsDate.toISOString(),
+      starts_at: startsIso,
       closes_at: closesDate.toISOString(),
-      status: input.status || 'published',
+      status,
       created_by: adminUserId || null,
     })
     .select('*')
@@ -1083,14 +1098,32 @@ export async function createAdminTriviaRound(
   };
 }
 
-export async function listAdminTriviaRounds() {
-  const { data: rounds, error } = await supabase
+export async function listAdminTriviaRounds(filters?: { status?: string; month?: string }) {
+  let query = supabase
     .from(ROUNDS_TABLE)
     .select('*')
+    .order('starts_at', { ascending: false })
     .order('created_at', { ascending: false });
 
+  if (filters?.status && filters.status !== 'all') {
+    if (!VALID_TRIVIA_STATUSES.has(filters.status)) {
+      throw { status: 400, message: "status filter must be one of 'all', 'draft', 'published', 'closed', or 'archived'" };
+    }
+    query = query.eq('status', filters.status);
+  }
+
+  const { data: roundsRaw, error } = await query;
+
   if (error) throw error;
-  if (!rounds?.length) return [];
+  let rounds = roundsRaw ?? [];
+
+  if (filters?.month && /^\d{4}-\d{2}$/.test(filters.month)) {
+    rounds = rounds.filter(
+      (r: any) => typeof r.starts_at === 'string' && r.starts_at.slice(0, 7) === filters.month
+    );
+  }
+
+  if (!rounds.length) return [];
 
   const roundIds = rounds.map((r: any) => r.id);
   const [qRes, subRes] = await Promise.all([
@@ -1108,20 +1141,116 @@ export async function listAdminTriviaRounds() {
   }));
 }
 
+export async function getAdminTriviaRoundById(roundId: string) {
+  const { data: round, error } = await supabase
+    .from(ROUNDS_TABLE)
+    .select('*')
+    .eq('id', roundId)
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!round) return null;
+
+  const [qRes, subRes] = await Promise.all([
+    supabase
+      .from(QUESTIONS_TABLE)
+      .select('*')
+      .eq('round_id', roundId)
+      .order('sort_order', { ascending: true }),
+    supabase
+      .from(SUBMISSIONS_TABLE)
+      .select('status, score')
+      .eq('round_id', roundId),
+  ]);
+
+  if (qRes.error) throw qRes.error;
+  if (subRes.error) throw subRes.error;
+
+  const subs = subRes.data ?? [];
+  const submitted = subs.filter((s: any) => s.status === 'submitted');
+  const draftCount = subs.filter((s: any) => s.status === 'draft').length;
+  const averageScore =
+    submitted.length > 0
+      ? Number(
+          (
+            submitted.reduce((acc: number, s: any) => acc + (typeof s.score === 'number' ? s.score : 0), 0) /
+            submitted.length
+          ).toFixed(2)
+        )
+      : 0;
+
+  return {
+    ...round,
+    questions: qRes.data ?? [],
+    participantCount: submitted.length,
+    draftCount,
+    averageScore,
+  };
+}
+
 export async function updateAdminTriviaRound(
   roundId: string,
   input: AdminUpdateTriviaRoundInput
 ) {
+  const { data: existing, error: existingErr } = await supabase
+    .from(ROUNDS_TABLE)
+    .select('id, starts_at, closes_at')
+    .eq('id', roundId)
+    .maybeSingle();
+
+  if (existingErr) throw existingErr;
+  if (!existing) throw { status: 404, message: 'Trivia round not found' };
+
   const patch: Record<string, any> = { updated_at: new Date().toISOString() };
+
+  let nextStartsIso = existing.starts_at;
+  let nextClosesIso = existing.closes_at;
+
+  if (typeof input.startsAt === 'string') {
+    const d = new Date(input.startsAt);
+    if (Number.isNaN(d.getTime())) {
+      throw { status: 400, message: 'Invalid startsAt ISO timestamp' };
+    }
+    nextStartsIso = d.toISOString();
+    patch.starts_at = nextStartsIso;
+    if (input.weekLabel === undefined) {
+      patch.week_label = formatMonthlyWeekLabel(nextStartsIso, 'This week');
+    }
+    if (input.weekNumber === undefined) {
+      patch.week_number = resolveMonthlyWeekNumber(nextStartsIso);
+    }
+  }
+
+  if (typeof input.closesAt === 'string') {
+    const d = new Date(input.closesAt);
+    if (Number.isNaN(d.getTime())) {
+      throw { status: 400, message: 'Invalid closesAt ISO timestamp' };
+    }
+    nextClosesIso = d.toISOString();
+    patch.closes_at = nextClosesIso;
+  }
+
+  if (new Date(nextClosesIso).getTime() <= new Date(nextStartsIso).getTime()) {
+    throw { status: 400, message: 'closesAt must be after startsAt' };
+  }
+
+  if (input.status !== undefined) {
+    if (!VALID_TRIVIA_STATUSES.has(input.status)) {
+      throw { status: 400, message: "status must be one of 'draft', 'published', 'closed', or 'archived'" };
+    }
+    patch.status = input.status;
+  }
+
   if (typeof input.weekLabel === 'string') patch.week_label = input.weekLabel.trim();
   if (input.weekNumber !== undefined) patch.week_number = input.weekNumber;
   if (typeof input.title === 'string' && input.title.trim()) patch.title = input.title.trim();
   if (typeof input.subtitle === 'string') patch.subtitle = input.subtitle.trim();
-  if (typeof input.durationHours === 'number' && input.durationHours > 0) patch.duration_hours = Math.round(input.durationHours);
-  if (typeof input.pointsPerQuestion === 'number' && input.pointsPerQuestion > 0) patch.points_per_question = Math.round(input.pointsPerQuestion);
-  if (typeof input.startsAt === 'string') patch.starts_at = new Date(input.startsAt).toISOString();
-  if (typeof input.closesAt === 'string') patch.closes_at = new Date(input.closesAt).toISOString();
-  if (input.status) patch.status = input.status;
+  if (typeof input.durationHours === 'number' && input.durationHours > 0) {
+    patch.duration_hours = Math.round(input.durationHours);
+  }
+  if (typeof input.pointsPerQuestion === 'number' && input.pointsPerQuestion > 0) {
+    patch.points_per_question = Math.round(input.pointsPerQuestion);
+  }
 
   const { data: updated, error } = await supabase
     .from(ROUNDS_TABLE)
@@ -1150,7 +1279,14 @@ export async function updateAdminTriviaRound(
 }
 
 export async function deleteAdminTriviaRound(roundId: string) {
-  const { error } = await supabase.from(ROUNDS_TABLE).delete().eq('id', roundId);
+  const { data, error } = await supabase
+    .from(ROUNDS_TABLE)
+    .delete()
+    .eq('id', roundId)
+    .select('id')
+    .maybeSingle();
+
   if (error) throw error;
+  if (!data) throw { status: 404, message: 'Trivia round not found' };
   return { id: roundId, deleted: true };
 }
