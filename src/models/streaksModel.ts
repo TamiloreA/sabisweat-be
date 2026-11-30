@@ -7,6 +7,13 @@ export interface StreakDayData {
   status: StreakStatus;
 }
 
+export interface LifeHappensPassStats {
+  month: string; // YYYY-MM
+  maxPerMonth: number;
+  usedThisMonth: number;
+  remainingThisMonth: number;
+}
+
 export interface CurrentStreakResponse {
   asOfDate: string;
   windowStartDate: string;
@@ -21,6 +28,7 @@ export interface CurrentStreakResponse {
   missDates: string[];
   restoredDates: string[];
   lifeHappensPasses: number;
+  lifeHappensPassStats?: LifeHappensPassStats;
   data: StreakDayData[];
 }
 

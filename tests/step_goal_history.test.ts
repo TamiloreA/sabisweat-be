@@ -733,4 +733,38 @@ describe('Historical Step-Goal Preservation, Streaks & Achievements', () => {
     // Explicit day snapshot wins
     expect(resolveGoalForDate('2026-10-15', { daySnapshotGoal: 8500, history, fallbackGoal: 12000 })).toBe(8500);
   });
+
+  // ── Life Happens Pass monthly reset to 8 ──────────────────────────────────
+  it('resets Life Happens Passes to 8 on a new month without rollover and tracks usedThisMonth accurately', async () => {
+    const userId = 'user-monthly-pass-reset';
+    db.profiles.set(userId, {
+      id: userId,
+      step_goal: 8000,
+      finished_onboarded_at: '2026-10-10T08:00:00.000Z',
+      created_at: '2026-10-10T08:00:00.000Z',
+      life_happens_passes: 5, // leftover unused passes from prior month
+      last_free_pass_month: '2026-11',
+      points_balance: 0,
+      longest_streak_days: 0,
+      steps_count: 10000,
+      referral_code: null,
+    });
+    // One prior-month redemption (Nov) and one current-month redemption (Dec)
+    db.redemptions.push(
+      { user_id: userId, missed_date: '2026-11-20', source: 'free' },
+      { user_id: userId, missed_date: '2026-12-01', source: 'free' }
+    );
+
+    const streak = await streaksService.getCurrentStreak(userId, 'Africa/Lagos', '2026-12-02');
+    // Reset to 8 on 2026-12 (no rollover of the 5 unused Nov passes)
+    expect(streak.lifeHappensPasses).toBe(8);
+    expect(db.profiles.get(userId)?.life_happens_passes).toBe(8);
+    expect(db.profiles.get(userId)?.last_free_pass_month).toBe('2026-12');
+    expect(streak.lifeHappensPassStats).toEqual({
+      month: '2026-12',
+      maxPerMonth: 8,
+      usedThisMonth: 1, // Counts Dec only, not Nov
+      remainingThisMonth: 8,
+    });
+  });
 });

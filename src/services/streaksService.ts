@@ -21,6 +21,9 @@ const PROFILES_TABLE = 'profiles';
 const DAILY_STEPS_TABLE = 'daily_steps';
 const REDEMPTIONS_TABLE = 'life_happens_redemptions';
 
+/** Monthly free Life Happens Pass allowance (resets on the 1st of each month; does not roll over). */
+export const MONTHLY_FREE_LIFE_HAPPENS_PASSES = 8;
+
 /** Points cost to buy an extra Life Happens Pass. */
 export const LIFE_HAPPENS_PASS_COST = 500;
 
@@ -142,7 +145,8 @@ async function getRedeemedDates(userId: string): Promise<Set<string>> {
 }
 
 /**
- * Grants the 1 free monthly pass if the current month hasn't been granted yet.
+ * Refreshes the user's monthly free Life Happens Pass allowance to 8 on the 1st of each new month.
+ * Unused free passes do not roll over across months.
  * Returns the up-to-date pass count.
  */
 async function ensureMonthlyPass(
@@ -155,7 +159,7 @@ async function ensureMonthlyPass(
     return profile.life_happens_passes;
   }
 
-  const nextPasses = profile.life_happens_passes + 1;
+  const nextPasses = MONTHLY_FREE_LIFE_HAPPENS_PASSES;
   const { error } = await supabase
     .from(PROFILES_TABLE)
     .update({ life_happens_passes: nextPasses, last_free_pass_month: month })
@@ -282,6 +286,8 @@ export async function getCurrentStreak(
   }
 
   const passes = await ensureMonthlyPass(profile, userId, today);
+  const currentMonth = today.slice(0, 7);
+  const usedThisMonth = restoredDates.filter((d) => d.startsWith(currentMonth)).length;
   const todayStepGoal = resolveGoalForDate(today, {
     daySnapshotGoal: stepsMap.get(today)?.stepGoal ?? null,
     history: goalHistory,
@@ -302,6 +308,12 @@ export async function getCurrentStreak(
     missDates,
     restoredDates,
     lifeHappensPasses: passes,
+    lifeHappensPassStats: {
+      month: currentMonth,
+      maxPerMonth: MONTHLY_FREE_LIFE_HAPPENS_PASSES,
+      usedThisMonth,
+      remainingThisMonth: passes,
+    },
     data,
   };
 }
