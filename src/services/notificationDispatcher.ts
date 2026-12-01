@@ -11,13 +11,137 @@ import {
   ExpoPushMessage,
 } from '../models/notificationModel';
 import { createInAppNotification, getUnreadCount } from './inboxService';
-import { getActiveDevicesForUser } from './deviceService';
+import { deduplicateActiveDevices, getActiveDevicesForUser } from './deviceService';
 import { isPushCategoryEnabled, isEmailCategoryEnabled } from './preferenceService';
 import { sendPushChunked } from './expoPushService';
 import { sendEmail } from './resendEmailService';
 
 const TABLE_ATTEMPTS = 'notification_delivery_attempts';
+const TABLE_IDEMPOTENCY_KEYS = 'notification_idempotency_keys';
 const PUSH_DATA_IMAGE_KEYS = ['image', 'imageUrl', 'image_url', 'mediaUrl'] as const;
+const IN_PROCESS_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+
+// In-process atomic guard (prevents same-container races & works even before migration 045)
+const inProcessClaimedIdempotencyKeys = new Map<string, number>();
+
+export function clearInProcessIdempotencyCacheForTests(): void {
+  inProcessClaimedIdempotencyKeys.clear();
+}
+
+function pruneExpiredInProcessClaims(nowMs: number): void {
+  if (inProcessClaimedIdempotencyKeys.size < 200) return;
+  for (const [k, expiresAt] of inProcessClaimedIdempotencyKeys.entries()) {
+    if (expiresAt <= nowMs) {
+      inProcessClaimedIdempotencyKeys.delete(k);
+    }
+  }
+}
+
+/**
+ * Atomically claims an idempotency key per (userId, idempotencyKey) BEFORE dispatching to Expo.
+ * Layer 1: Synchronous in-process Map lock (blocks overlapping ticks/concurrent requests in same container).
+ * Layer 2: Postgres UNIQUE(user_id, idempotency_key) INSERT on `notification_idempotency_keys`
+ *          (blocks multi-instance / Render rolling deploy races).
+ * Fallback (if migration 045 has not yet been applied): checks `notification_delivery_attempts`.
+ */
+export async function claimNotificationIdempotencyKey(
+  userId: string,
+  idempotencyKey: string,
+  type: string,
+  metadata: Record<string, any> = {}
+): Promise<{ claimed: boolean; persistedInDb: boolean }> {
+  const nowMs = Date.now();
+  pruneExpiredInProcessClaims(nowMs);
+
+  const memKey = `${userId}:${idempotencyKey}`;
+  const existingExpiry = inProcessClaimedIdempotencyKeys.get(memKey);
+  if (existingExpiry && existingExpiry > nowMs) {
+    return { claimed: false, persistedInDb: false };
+  }
+
+  // Synchronously reserve in-process before any await to eliminate TOCTOU races
+  inProcessClaimedIdempotencyKeys.set(memKey, nowMs + IN_PROCESS_IDEMPOTENCY_TTL_MS);
+
+  try {
+    const tableRef = supabase.from(TABLE_IDEMPOTENCY_KEYS);
+    if (!tableRef || typeof (tableRef as any).insert !== 'function') {
+      // Unmocked table in legacy unit tests: keep in-process claim
+      return { claimed: true, persistedInDb: false };
+    }
+
+    const { error } = await tableRef.insert({
+      user_id: userId,
+      idempotency_key: idempotencyKey,
+      type,
+      metadata,
+      created_at: new Date(nowMs).toISOString(),
+    });
+
+    if (!error) {
+      return { claimed: true, persistedInDb: true };
+    }
+
+    // PostgreSQL unique_violation: another worker/run already claimed this exact notification
+    if (
+      error.code === '23505' ||
+      String(error.message || '').toLowerCase().includes('duplicate key')
+    ) {
+      return { claimed: false, persistedInDb: true };
+    }
+
+    // Fallback when migration 045 table does not exist yet: check recent delivery attempts
+    if (error.code === '42P01' || error.code === 'PGRST205') {
+      const attemptsTable = supabase.from(TABLE_ATTEMPTS);
+      if (attemptsTable && typeof (attemptsTable as any).select === 'function') {
+        const { data: recentAttempts } = await attemptsTable
+          .select('status, payload_summary')
+          .eq('user_id', userId)
+          .eq('channel', 'push')
+          .order('created_at', { ascending: false })
+          .limit(50);
+
+        const alreadyDelivered = (recentAttempts ?? []).some((row: any) => {
+          if (row.status === 'failed') return false;
+          const summary = row.payload_summary;
+          if (!summary || typeof summary !== 'object') return false;
+          return (
+            summary.idempotencyKey === idempotencyKey ||
+            summary.stepReminder?.idempotencyKey === idempotencyKey
+          );
+        });
+
+        if (alreadyDelivered) {
+          return { claimed: false, persistedInDb: false };
+        }
+      }
+      return { claimed: true, persistedInDb: false };
+    }
+
+    console.warn('[dispatcher] Idempotency claim warning:', error.message || error);
+    return { claimed: true, persistedInDb: false };
+  } catch (err) {
+    console.warn('[dispatcher] Idempotency claim exception (falling back to in-process lock):', err);
+    return { claimed: true, persistedInDb: false };
+  }
+}
+
+async function releaseNotificationIdempotencyKey(
+  userId: string,
+  idempotencyKey: string,
+  persistedInDb: boolean
+): Promise<void> {
+  inProcessClaimedIdempotencyKeys.delete(`${userId}:${idempotencyKey}`);
+  if (!persistedInDb) return;
+
+  try {
+    const tableRef = supabase.from(TABLE_IDEMPOTENCY_KEYS);
+    if (tableRef && typeof (tableRef as any).delete === 'function') {
+      await tableRef.delete().eq('user_id', userId).eq('idempotency_key', idempotencyKey);
+    }
+  } catch (err) {
+    console.warn('[dispatcher] Failed to release unused idempotency claim:', err);
+  }
+}
 
 export interface RichImagePayloadSources {
   imageUrl?: unknown;
@@ -135,7 +259,23 @@ export async function dispatchNotification(
 
   const richPushImageUrl = resolveRichPushImageUrl({ imageUrl, data });
 
-  // 1. Create In-App Notification (unless channel is email-only)
+  // 0. Atomic pre-send idempotency claim for ALL channels (including push_only)
+  let idempotencyClaim: { claimed: boolean; persistedInDb: boolean } | null = null;
+  if (idempotencyKey) {
+    idempotencyClaim = await claimNotificationIdempotencyKey(
+      userId,
+      idempotencyKey,
+      type,
+      data?.stepReminderMeta ? { stepReminder: data.stepReminderMeta } : {}
+    );
+
+    if (!idempotencyClaim.claimed) {
+      console.log(`[dispatcher] Duplicate notification suppressed via idempotency lock: ${idempotencyKey}`);
+      return result;
+    }
+  }
+
+  // 1. Create In-App Notification (unless channel is email-only or push_only)
   let notificationId: string | undefined;
   if (channel === 'all' || channel === 'in_app' || channel === 'push') {
     try {
@@ -180,7 +320,7 @@ export async function dispatchNotification(
     const { stepReminderMeta, ...publicDataPayload } = dataPayload;
 
     if (isPushEnabled) {
-      const activeDevices = await getActiveDevicesForUser(userId);
+      const activeDevices = deduplicateActiveDevices(await getActiveDevicesForUser(userId));
 
       if (activeDevices.length > 0) {
         const pushMessages: ExpoPushMessage[] = activeDevices.map((device) => {
@@ -233,6 +373,7 @@ export async function dispatchNotification(
             payload_summary: {
               token: device.expo_push_token.slice(0, 20) + '...',
               platform: device.platform,
+              ...(idempotencyKey ? { idempotencyKey } : {}),
               ...(channel !== 'push_only' ? { badge: result.unreadCount } : {}),
               ...(stepReminderMeta ? { stepReminder: stepReminderMeta } : {}),
             },
@@ -240,13 +381,22 @@ export async function dispatchNotification(
           };
 
           try {
-            await supabase.from(TABLE_ATTEMPTS).insert(attemptPayload);
+            const { error: insertErr } = await supabase.from(TABLE_ATTEMPTS).insert(attemptPayload);
+            if (insertErr) {
+              console.warn('[dispatcher] Push delivery attempt log insert error:', insertErr.message || insertErr);
+            }
           } catch (dbErr) {
             console.warn('[dispatcher] Could not save push delivery attempt log:', dbErr);
           }
         }
+      } else if (channel === 'push_only' && idempotencyKey && idempotencyClaim) {
+        // User had no active devices at all — release the claim so they can receive it if they register one later
+        await releaseNotificationIdempotencyKey(userId, idempotencyKey, idempotencyClaim.persistedInDb);
       }
     } else {
+      if (channel === 'push_only' && idempotencyKey && idempotencyClaim) {
+        await releaseNotificationIdempotencyKey(userId, idempotencyKey, idempotencyClaim.persistedInDb);
+      }
       console.log(`[dispatcher] Push skipped for user ${userId} (category ${type} disabled)`);
     }
   }

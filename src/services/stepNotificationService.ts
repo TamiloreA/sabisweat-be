@@ -41,6 +41,22 @@ export const STEP_REMINDER_DAILY_CAP = 2;
 export const STEP_REMINDER_MIN_SPACING_MS = 3 * 60 * 60 * 1000; // 3 hours
 export const STEP_SYNC_FRESHNESS_WINDOW_MS = 3 * 60 * 60 * 1000; // 3 hours
 
+// In-flight per-(userId, localDate, milestone) mutex preventing overlapping evaluations in the same process
+const inFlightStepReminders = new Set<string>();
+
+/**
+ * Builds a deterministic daily idempotency key per (user_id, local_date, milestone_type).
+ * - Scheduled check-ins: `step_reminder:{userId}:{YYYY-MM-DD}:{morning|afternoon|evening}`
+ * - Real-time near-goal sync: `step_reminder:{userId}:{YYYY-MM-DD}:near_goal`
+ */
+export function buildStepReminderIdempotencyKey(
+  userId: string,
+  localDateStr: string,
+  milestone: CheckInSlot | 'near_goal'
+): string {
+  return `step_reminder:${userId}:${localDateStr}:${milestone}`;
+}
+
 export const CHECKIN_HOURS: Record<number, CheckInSlot> = {
   9: 'morning',
   14: 'afternoon',
@@ -442,114 +458,130 @@ export async function evaluateAndSendStepReminder(params: {
   const now = params.now ?? new Date();
   const { userId, trigger, slot, localDateStr, localHour, localMinute, locale } = params;
 
-  // 1. Check user push preferences & quiet hours
-  const [pushEnabled, prefs] = await Promise.all([
-    isPushCategoryEnabled(userId, PUSH_CATEGORIES.DAILY_STEP_REMINDER),
-    getPreferences(userId),
-  ]);
+  const milestoneKey: CheckInSlot | 'near_goal' =
+    trigger === 'sync' || slot === 'any' ? 'near_goal' : slot;
+  const idempotencyKey = buildStepReminderIdempotencyKey(userId, localDateStr, milestoneKey);
 
-  const inQuietHours = isWithinQuietHours(localHour, localMinute, prefs?.quietHours);
-  if (!pushEnabled) return { sent: false, reason: 'push_disabled' };
-  if (inQuietHours) return { sent: false, reason: 'quiet_hours' };
-
-  // 2. Initial evaluation
-  const [initialState, initialHistory] = await Promise.all([
-    fetchLiveMemberStepState(userId, localDateStr),
-    fetchStepReminderHistory(userId, localDateStr),
-  ]);
-
-  const initialSteps =
-    trigger === 'sync'
-      ? (initialState.stepRow && typeof initialState.stepRow.steps === 'number'
-          ? Math.max(initialState.stepRow.steps, params.syncedStepsOverride ?? 0)
-          : (params.syncedStepsOverride ?? null))
-      : (isStepRowFresh(initialState.stepRow, now) ? initialState.stepRow!.steps : null);
-
-  const firstDecision = evaluateStepReminderDecision({
-    trigger,
-    slot,
-    steps: initialSteps,
-    goal: initialState.goal,
-    nowMs: now.getTime(),
-    history: initialHistory,
-    firstName: initialState.firstName,
-    locale,
-    inQuietHours,
-    pushEnabled,
-  });
-
-  if (!firstDecision.shouldSend) {
-    return { sent: false, reason: firstDecision.reason };
+  // Guard against concurrent in-process evaluations for the same (user, localDate, milestone)
+  if (inFlightStepReminders.has(idempotencyKey)) {
+    return { sent: false, reason: 'in_flight_duplicate' };
   }
+  inFlightStepReminders.add(idempotencyKey);
 
-  // 3. Pre-delivery recheck of count, goal, and send history immediately before send
-  const [freshState, freshHistory] = await Promise.all([
-    fetchLiveMemberStepState(userId, localDateStr),
-    fetchStepReminderHistory(userId, localDateStr),
-  ]);
+  try {
+    // 1. Check user push preferences & quiet hours
+    const [pushEnabled, prefs] = await Promise.all([
+      isPushCategoryEnabled(userId, PUSH_CATEGORIES.DAILY_STEP_REMINDER),
+      getPreferences(userId),
+    ]);
 
-  const freshSteps =
-    trigger === 'sync'
-      ? (freshState.stepRow && typeof freshState.stepRow.steps === 'number'
-          ? Math.max(freshState.stepRow.steps, params.syncedStepsOverride ?? 0)
-          : (params.syncedStepsOverride ?? null))
-      : (isStepRowFresh(freshState.stepRow, now) ? freshState.stepRow!.steps : null);
+    const inQuietHours = isWithinQuietHours(localHour, localMinute, prefs?.quietHours);
+    if (!pushEnabled) return { sent: false, reason: 'push_disabled' };
+    if (inQuietHours) return { sent: false, reason: 'quiet_hours' };
 
-  const finalDecision = evaluateStepReminderDecision({
-    trigger,
-    slot,
-    steps: freshSteps,
-    goal: freshState.goal,
-    nowMs: now.getTime(),
-    history: freshHistory,
-    firstName: freshState.firstName,
-    locale,
-    inQuietHours,
-    pushEnabled,
-  });
+    // 2. Initial evaluation
+    const [initialState, initialHistory] = await Promise.all([
+      fetchLiveMemberStepState(userId, localDateStr),
+      fetchStepReminderHistory(userId, localDateStr),
+    ]);
 
-  if (!finalDecision.shouldSend) {
-    return { sent: false, reason: finalDecision.reason };
-  }
+    const initialSteps =
+      trigger === 'sync'
+        ? (initialState.stepRow && typeof initialState.stepRow.steps === 'number'
+            ? Math.max(initialState.stepRow.steps, params.syncedStepsOverride ?? 0)
+            : (params.syncedStepsOverride ?? null))
+        : (isStepRowFresh(initialState.stepRow, now) ? initialState.stepRow!.steps : null);
 
-  // 4. Dispatch push-only step reminder with rotation & history metadata
-  const dispatchId = randomUUID();
-  const sentAtIso = now.toISOString();
+    const firstDecision = evaluateStepReminderDecision({
+      trigger,
+      slot,
+      steps: initialSteps,
+      goal: initialState.goal,
+      nowMs: now.getTime(),
+      history: initialHistory,
+      firstName: initialState.firstName,
+      locale,
+      inQuietHours,
+      pushEnabled,
+    });
 
-  const dispatchResult = await dispatchNotification({
-    userId,
-    type: PUSH_CATEGORIES.DAILY_STEP_REMINDER,
-    title: finalDecision.rendered.title,
-    body: finalDecision.rendered.body,
-    channel: 'push_only',
-    data: {
-      screen: 'HomeTab',
-      band: finalDecision.band,
-      variationKey: finalDecision.rendered.key,
-      stepReminderMeta: {
-        dispatchId,
-        localDate: localDateStr,
-        slot: trigger === 'sync' ? 'sync' : slot,
+    if (!firstDecision.shouldSend) {
+      return { sent: false, reason: firstDecision.reason };
+    }
+
+    // 3. Pre-delivery recheck of count, goal, and send history immediately before send
+    const [freshState, freshHistory] = await Promise.all([
+      fetchLiveMemberStepState(userId, localDateStr),
+      fetchStepReminderHistory(userId, localDateStr),
+    ]);
+
+    const freshSteps =
+      trigger === 'sync'
+        ? (freshState.stepRow && typeof freshState.stepRow.steps === 'number'
+            ? Math.max(freshState.stepRow.steps, params.syncedStepsOverride ?? 0)
+            : (params.syncedStepsOverride ?? null))
+        : (isStepRowFresh(freshState.stepRow, now) ? freshState.stepRow!.steps : null);
+
+    const finalDecision = evaluateStepReminderDecision({
+      trigger,
+      slot,
+      steps: freshSteps,
+      goal: freshState.goal,
+      nowMs: now.getTime(),
+      history: freshHistory,
+      firstName: freshState.firstName,
+      locale,
+      inQuietHours,
+      pushEnabled,
+    });
+
+    if (!finalDecision.shouldSend) {
+      return { sent: false, reason: finalDecision.reason };
+    }
+
+    // 4. Dispatch push-only step reminder with strict per-(user, localDate, milestone) idempotency key
+    const dispatchId = randomUUID();
+    const sentAtIso = now.toISOString();
+
+    const dispatchResult = await dispatchNotification({
+      userId,
+      type: PUSH_CATEGORIES.DAILY_STEP_REMINDER,
+      title: finalDecision.rendered.title,
+      body: finalDecision.rendered.body,
+      channel: 'push_only',
+      idempotencyKey,
+      data: {
+        screen: 'HomeTab',
         band: finalDecision.band,
         variationKey: finalDecision.rendered.key,
-        stepCount: freshSteps ?? 0,
-        goal: freshState.goal,
-        sentAt: sentAtIso,
+        stepReminderMeta: {
+          dispatchId,
+          idempotencyKey,
+          localDate: localDateStr,
+          slot: trigger === 'sync' ? 'sync' : slot,
+          band: finalDecision.band,
+          variationKey: finalDecision.rendered.key,
+          stepCount: freshSteps ?? 0,
+          goal: freshState.goal,
+          sentAt: sentAtIso,
+        },
       },
-    },
-  });
+    });
 
-  const delivered =
-    !dispatchResult ||
-    dispatchResult.pushTicketsCount > 0 ||
-    dispatchResult.pushAttempts > 0;
+    const delivered =
+      !dispatchResult ||
+      dispatchResult.pushTicketsCount > 0 ||
+      dispatchResult.pushAttempts > 0;
 
-  return {
-    sent: delivered,
-    reason: delivered ? undefined : 'no_active_devices',
-    variationKey: finalDecision.rendered.key,
-    band: finalDecision.band,
-  };
+    return {
+      sent: delivered,
+      reason: delivered ? undefined : 'duplicate_or_no_active_devices',
+      variationKey: finalDecision.rendered.key,
+      band: finalDecision.band,
+    };
+  } finally {
+    inFlightStepReminders.delete(idempotencyKey);
+  }
 }
 
 /**
@@ -601,11 +633,18 @@ export async function evaluateStepSyncReminder(
 export async function processStepCheckInJob(
   now: Date = new Date()
 ): Promise<{ evaluated: number; sent: number }> {
-  const { data: devices, error } = await supabase
+  const baseQuery = supabase
     .from(TABLE_USER_DEVICES)
-    .select('user_id, timezone, locale')
+    .select('user_id, timezone, locale, last_seen_at')
     .eq('is_active', true)
     .eq('notifications_enabled', true);
+
+  const orderedQuery =
+    typeof (baseQuery as any).order === 'function'
+      ? (baseQuery as any).order('last_seen_at', { ascending: false })
+      : baseQuery;
+
+  const { data: devices, error } = await orderedQuery;
 
   if (error || !devices || devices.length === 0) {
     return { evaluated: 0, sent: 0 };

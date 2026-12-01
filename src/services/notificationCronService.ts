@@ -257,23 +257,48 @@ export async function processPendingReceipts(batchSize = 100): Promise<{
   };
 }
 
+// In-process single-flight mutex so overlapping 60s timer ticks or concurrent /cron-run calls never pile up
+let cronCycleInFlight = false;
+
+export function isCronCycleInFlight(): boolean {
+  return cronCycleInFlight;
+}
+
 /**
  * Master runner to execute all cron tasks
  */
 export async function runAllCronTasks(now: Date = new Date()): Promise<{
+  skippedOverlap?: boolean;
   schedules: { processed: number; completed: number; expired: number; failed: number };
   receipts: { checked: number; ok: number; failed: number; deactivatedTokens: number };
   stepCheckIns: { evaluated: number; sent: number };
   challengeEndingSoon: { challengesChecked: number; sent: number };
   weeklyReportReady: { evaluated: number; sent: number };
 }> {
-  const [schedules, receipts, stepCheckIns, challengeEndingSoon, weeklyReportReady] = await Promise.all([
-    processScheduledNotifications(),
-    processPendingReceipts(),
-    processStepCheckInJob(now),
-    processChallengeEndingSoonJob(now),
-    processWeeklyReportReadyJob(now),
-  ]);
+  if (cronCycleInFlight) {
+    console.warn('[cronService] Skipping overlapping runAllCronTasks cycle (previous cycle still running)');
+    return {
+      skippedOverlap: true,
+      schedules: { processed: 0, completed: 0, expired: 0, failed: 0 },
+      receipts: { checked: 0, ok: 0, failed: 0, deactivatedTokens: 0 },
+      stepCheckIns: { evaluated: 0, sent: 0 },
+      challengeEndingSoon: { challengesChecked: 0, sent: 0 },
+      weeklyReportReady: { evaluated: 0, sent: 0 },
+    };
+  }
 
-  return { schedules, receipts, stepCheckIns, challengeEndingSoon, weeklyReportReady };
+  cronCycleInFlight = true;
+  try {
+    const [schedules, receipts, stepCheckIns, challengeEndingSoon, weeklyReportReady] = await Promise.all([
+      processScheduledNotifications(),
+      processPendingReceipts(),
+      processStepCheckInJob(now),
+      processChallengeEndingSoonJob(now),
+      processWeeklyReportReadyJob(now),
+    ]);
+
+    return { schedules, receipts, stepCheckIns, challengeEndingSoon, weeklyReportReady };
+  } finally {
+    cronCycleInFlight = false;
+  }
 }

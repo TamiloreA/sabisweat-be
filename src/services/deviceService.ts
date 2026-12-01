@@ -49,9 +49,10 @@ export async function registerDevice(
       : 'ios';
 
   const environment: Environment = input.environment || 'production';
+  const cleanDeviceId = typeof input.deviceId === 'string' && input.deviceId.trim() ? input.deviceId.trim() : null;
   const now = new Date().toISOString();
 
-  // If this token was registered by another user previously, deactivate it for that user
+  // 1. If this token was registered by another user previously, deactivate it for that user
   try {
     await supabase
       .from(TABLE_USER_DEVICES)
@@ -67,12 +68,34 @@ export async function registerDevice(
     console.warn('[deviceService] Token rebinding cleanup warning:', err);
   }
 
-  // Upsert the device for the current user
+  // 2. If the same user re-registered on the same physical device_id with a rotated/new push token
+  //    (e.g. app reinstall or switching Dev/TestFlight/Prod builds), deactivate stale active rows
+  //    for that (user_id, device_id) so the device never receives duplicate pushes.
+  if (cleanDeviceId) {
+    try {
+      await supabase
+        .from(TABLE_USER_DEVICES)
+        .update({
+          is_active: false,
+          invalidated_at: now,
+          invalidation_reason: 'rotated_token_on_same_device',
+          updated_at: now,
+        })
+        .eq('user_id', userId)
+        .eq('device_id', cleanDeviceId)
+        .eq('is_active', true)
+        .neq('expo_push_token', token);
+    } catch (err) {
+      console.warn('[deviceService] Same-device stale token cleanup warning:', err);
+    }
+  }
+
+  // 3. Upsert the device for the current user (unique on user_id, expo_push_token)
   const payload = {
     user_id: userId,
     expo_push_token: token,
     platform,
-    device_id: input.deviceId || null,
+    device_id: cleanDeviceId,
     device_name: input.deviceName || null,
     app_id: input.appId || null,
     app_version: input.appVersion || null,
@@ -161,7 +184,44 @@ export async function deactivateInvalidToken(
 }
 
 /**
- * Fetch all active devices for a user
+ * Deduplicates active device rows so a user never receives duplicate pushes
+ * for the same Expo push token or multiple stale tokens on the same physical device_id.
+ * Assumes rows are ordered newest-first (`last_seen_at DESC`).
+ */
+export function deduplicateActiveDevices(devices: UserDeviceRow[]): UserDeviceRow[] {
+  if (!Array.isArray(devices) || devices.length <= 1) {
+    return Array.isArray(devices) ? devices : [];
+  }
+
+  const sorted = [...devices].sort((a, b) => {
+    const aTime = new Date(a.last_seen_at || a.updated_at || a.created_at || 0).getTime();
+    const bTime = new Date(b.last_seen_at || b.updated_at || b.created_at || 0).getTime();
+    return bTime - aTime;
+  });
+
+  const seenTokens = new Set<string>();
+  const seenDeviceIds = new Set<string>();
+  const deduped: UserDeviceRow[] = [];
+
+  for (const device of sorted) {
+    const token = (device.expo_push_token || '').trim();
+    if (!token || seenTokens.has(token)) continue;
+
+    const deviceId = typeof device.device_id === 'string' && device.device_id.trim()
+      ? device.device_id.trim()
+      : null;
+    if (deviceId && seenDeviceIds.has(deviceId)) continue;
+
+    seenTokens.add(token);
+    if (deviceId) seenDeviceIds.add(deviceId);
+    deduped.push(device);
+  }
+
+  return deduped;
+}
+
+/**
+ * Fetch all active devices for a user (deduplicated by expo_push_token and physical device_id)
  */
 export async function getActiveDevicesForUser(
   userId: string,
@@ -178,13 +238,17 @@ export async function getActiveDevicesForUser(
     query = query.eq('environment', environment);
   }
 
-  const { data, error } = await query;
+  const orderedQuery = typeof (query as any).order === 'function'
+    ? (query as any).order('last_seen_at', { ascending: false })
+    : query;
+
+  const { data, error } = await orderedQuery;
   if (error) {
     console.error('[deviceService] Error fetching user devices:', error);
     return [];
   }
 
-  return (data || []) as UserDeviceRow[];
+  return deduplicateActiveDevices((data || []) as UserDeviceRow[]);
 }
 
 /**
