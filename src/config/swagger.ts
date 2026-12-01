@@ -619,8 +619,48 @@ const options: swaggerJsdoc.Options = {
             memberCount: { type: 'integer', example: 128 },
             profileImageUrl: { type: 'string', nullable: true, example: 'https://cdn.sabisweat.com/clubs/profile.jpg' },
             coverImageUrl: { type: 'string', nullable: true, example: 'https://cdn.sabisweat.com/clubs/cover.jpg' },
-            status: { type: 'string', enum: ['pending', 'approved', 'rejected'], example: 'approved' },
+            status: { type: 'string', enum: ['active', 'pending', 'declined'], example: 'active' },
             createdAt: { type: 'string', format: 'date-time' },
+          },
+        },
+        AdminClubDetail: {
+          allOf: [
+            { $ref: '#/components/schemas/AdminClubItem' },
+            {
+              type: 'object',
+              properties: {
+                declineReason: { type: 'string', nullable: true, example: null },
+                createdBy: {
+                  type: 'object',
+                  nullable: true,
+                  properties: {
+                    id: { type: 'string', format: 'uuid' },
+                    displayName: { type: 'string', example: 'Ada Okafor' },
+                    username: { type: 'string', example: 'ada_moves' },
+                    email: { type: 'string', example: 'ada@example.com' },
+                  },
+                },
+              },
+            },
+          ],
+        },
+        AdminUpdateClubStatusRequest: {
+          type: 'object',
+          required: ['status'],
+          properties: {
+            status: {
+              type: 'string',
+              enum: ['active', 'declined'],
+              description: "Set to 'active' to approve or 'declined' to reject the club.",
+              example: 'active',
+            },
+            reason: {
+              type: 'string',
+              nullable: true,
+              maxLength: 500,
+              description: 'Optional decline reason persisted when status is declined.',
+              example: 'Club description violates community guidelines.',
+            },
           },
         },
         AdminClubsSummary: {

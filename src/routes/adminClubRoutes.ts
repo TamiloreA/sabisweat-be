@@ -5,6 +5,8 @@
  * - GET /admin/clubs
  * - POST /admin/clubs
  * - GET /admin/clubs/reports
+ * - GET /admin/clubs/:id
+ * - PATCH /admin/clubs/:id/status
  */
 
 import { Router } from 'express';
@@ -13,6 +15,8 @@ import {
   listAdminClubs,
   createAdminClub,
   listAdminClubReports,
+  getAdminClubById,
+  updateAdminClubStatus,
 } from '../controllers/adminClubController';
 
 const router = Router();
@@ -26,7 +30,8 @@ router.use(requireAuth, requireAdmin);
  *     summary: List clubs for Admin Clubs Management table (paginated)
  *     description: >
  *       Returns paginated clubs with server-side search, optional `locationScope` filtering
- *       (preserving `single`, `multiple`, and `global`), accurate member counts, profile/cover image URLs,
+ *       (preserving `single`, `multiple`, and `global`), optional `status` filtering
+ *       (`active`, `pending`, `declined`), accurate member counts, profile/cover image URLs,
  *       and dataset-wide summary statistics (`totalClubs`, `officialClubs`, `reportedClubs`).
  *     tags: [Admin Clubs]
  *     security:
@@ -43,6 +48,12 @@ router.use(requireAuth, requireAdmin);
  *           type: string
  *           enum: [single, multiple, global]
  *         description: Optional filter by club location scope
+ *       - in: query
+ *         name: status
+ *         schema:
+ *           type: string
+ *           enum: [active, pending, declined]
+ *         description: Optional filter by club approval status (`active` maps to DB `approved`, `declined` maps to DB `rejected`)
  *       - in: query
  *         name: page
  *         schema:
@@ -66,7 +77,7 @@ router.use(requireAuth, requireAdmin);
  *             schema:
  *               $ref: '#/components/schemas/AdminClubsListResponse'
  *       400:
- *         description: Invalid locationScope query parameter
+ *         description: Invalid locationScope or status query parameter
  *       401:
  *         description: Missing or invalid bearer token
  *       403:
@@ -81,8 +92,8 @@ router.get('/', listAdminClubs);
  *     summary: Create a club from the Admin Dashboard
  *     description: >
  *       Creates a club reusing the existing mobile club creation pipeline (`clubs`, `club_members`,
- *       and Supabase Storage). Admin-created clubs are approved immediately so they appear right away
- *       in the mobile app, support `isOfficial` (`clubs.is_official`), validate unique `clubId`, and
+ *       and Supabase Storage). Admin-created clubs default to `status: "active"` (DB `approved`) so they appear
+ *       immediately in the mobile app, support `isOfficial` (`clubs.is_official`), validate unique `clubId`, and
  *       automatically upload optional `profileImageBase64` and `heroImageBase64` images to Supabase Storage.
  *     tags: [Admin Clubs]
  *     security:
@@ -166,5 +177,82 @@ router.post('/', createAdminClub);
  *         description: Administrator access required
  */
 router.get('/reports', listAdminClubReports);
+
+/**
+ * @openapi
+ * /admin/clubs/{id}:
+ *   get:
+ *     summary: Get full club details for Admin preview
+ *     description: >
+ *       Retrieves full details for a single club by UUID (or handle), including accurate `memberCount`,
+ *       `status` (`active | pending | declined`), `declineReason`, and `createdBy` profile details.
+ *     tags: [Admin Clubs]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Club UUID (or handle)
+ *     responses:
+ *       200:
+ *         description: Full club details
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/AdminClubDetail'
+ *       401:
+ *         description: Missing or invalid bearer token
+ *       403:
+ *         description: Administrator access required
+ *       404:
+ *         description: Club not found
+ */
+router.get('/:id', getAdminClubById);
+
+/**
+ * @openapi
+ * /admin/clubs/{id}/status:
+ *   patch:
+ *     summary: Approve or decline a club
+ *     description: >
+ *       Updates a club's approval status to `active` (persisted as DB `approved`, making it immediately visible
+ *       in mobile `GET /community/clubs`) or `declined` (persisted as DB `rejected`, hiding it from mobile discovery),
+ *       and persists the optional `reason` in `clubs.decline_reason` when declining.
+ *     tags: [Admin Clubs]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Club UUID (or handle)
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             $ref: '#/components/schemas/AdminUpdateClubStatusRequest'
+ *     responses:
+ *       200:
+ *         description: Updated club details
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/AdminClubDetail'
+ *       400:
+ *         description: Invalid status (must be `active` or `declined`) or invalid reason
+ *       401:
+ *         description: Missing or invalid bearer token
+ *       403:
+ *         description: Administrator access required
+ *       404:
+ *         description: Club not found
+ */
+router.patch('/:id/status', updateAdminClubStatus);
 
 export default router;

@@ -29,6 +29,7 @@ export const listAdminClubs = async (req: Request, res: Response, next: NextFunc
     const size = Math.min(100, Math.max(1, Number(req.query.size) || 20));
     const search = parseOptionalString(req.query.search);
     const rawScope = parseOptionalString(req.query.locationScope)?.toLowerCase();
+    const rawStatus = parseOptionalString(req.query.status)?.toLowerCase();
 
     let locationScope: ClubLocationScope | undefined;
     if (rawScope && rawScope !== 'all') {
@@ -42,14 +43,100 @@ export const listAdminClubs = async (req: Request, res: Response, next: NextFunc
       locationScope = rawScope as ClubLocationScope;
     }
 
+    let status: adminClubService.AdminClubStatus | undefined;
+    if (rawStatus && rawStatus !== 'all') {
+      if (!adminClubService.VALID_ADMIN_CLUB_STATUSES.has(rawStatus as adminClubService.AdminClubStatus)) {
+        res.status(400).json({
+          success: false,
+          message: "status must be one of 'active', 'pending', or 'declined'",
+        });
+        return;
+      }
+      status = rawStatus as adminClubService.AdminClubStatus;
+    }
+
     const result = await adminClubService.listAdminClubs({
       search,
       locationScope,
+      status,
       page,
       size,
     });
 
     res.status(200).json(result);
+  } catch (error: any) {
+    if (error?.status) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+};
+
+export const getAdminClubById = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = parseOptionalString(req.params.id);
+    if (!id) {
+      res.status(400).json({ success: false, message: 'Club id is required' });
+      return;
+    }
+
+    const club = await adminClubService.getAdminClubById(id);
+    if (!club) {
+      res.status(404).json({ success: false, message: 'Club not found' });
+      return;
+    }
+
+    res.status(200).json(club);
+  } catch (error: any) {
+    if (error?.status) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+};
+
+export const updateAdminClubStatus = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = parseOptionalString(req.params.id);
+    if (!id) {
+      res.status(400).json({ success: false, message: 'Club id is required' });
+      return;
+    }
+
+    const rawStatus = parseOptionalString(req.body?.status)?.toLowerCase();
+    if (!rawStatus || !adminClubService.VALID_CLUB_MODERATION_STATUSES.has(rawStatus as 'active' | 'declined')) {
+      res.status(400).json({
+        success: false,
+        message: "status must be either 'active' or 'declined'",
+      });
+      return;
+    }
+
+    const rawReason = req.body?.reason ?? req.body?.declineReason;
+    let cleanReason: string | undefined;
+    if (rawReason !== undefined && rawReason !== null) {
+      if (typeof rawReason !== 'string') {
+        res.status(400).json({ success: false, message: 'reason must be a string' });
+        return;
+      }
+      const trimmed = rawReason.trim();
+      if (trimmed.length > 500) {
+        res.status(400).json({ success: false, message: 'reason must be at most 500 characters' });
+        return;
+      }
+      if (trimmed.length > 0) {
+        cleanReason = trimmed;
+      }
+    }
+
+    const updatedClub = await adminClubService.updateAdminClubStatus(id, {
+      status: rawStatus as 'active' | 'declined',
+      reason: cleanReason,
+    });
+
+    res.status(200).json(updatedClub);
   } catch (error: any) {
     if (error?.status) {
       res.status(error.status).json({ success: false, message: error.message });

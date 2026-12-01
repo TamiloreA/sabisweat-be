@@ -18,7 +18,12 @@ const PROFILES_TABLE = 'profiles';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+export type AdminClubStatus = 'active' | 'pending' | 'declined';
+export type DbClubStatus = 'approved' | 'pending' | 'rejected';
+
 export const VALID_CLUB_LOCATION_SCOPES = new Set<ClubLocationScope>(['single', 'multiple', 'global']);
+export const VALID_ADMIN_CLUB_STATUSES = new Set<AdminClubStatus>(['active', 'pending', 'declined']);
+export const VALID_CLUB_MODERATION_STATUSES = new Set<'active' | 'declined'>(['active', 'declined']);
 export const VALID_CLUB_THEMES = new Set([
   'green',
   'orange',
@@ -30,6 +35,32 @@ export const VALID_CLUB_THEMES = new Set([
   'white',
 ]);
 export const VALID_CLUB_REPORT_STATUSES = new Set(['pending', 'reviewed', 'resolved']);
+
+/**
+ * Translates PostgreSQL public.club_status ENUM ('approved' | 'pending' | 'rejected')
+ * to Admin Dashboard status ('active' | 'pending' | 'declined') without mutating the DB ENUM
+ * or breaking mobile queries (`status.eq.approved`).
+ */
+export function dbStatusToAdminStatus(dbStatus: unknown): AdminClubStatus {
+  const normalized = String(dbStatus ?? '').toLowerCase();
+  if (normalized === 'approved' || normalized === 'active') return 'active';
+  if (normalized === 'rejected' || normalized === 'declined') return 'declined';
+  if (normalized === 'pending') return 'pending';
+  return 'active';
+}
+
+export function adminStatusToDbStatus(adminStatus: AdminClubStatus): DbClubStatus {
+  if (adminStatus === 'active') return 'approved';
+  if (adminStatus === 'declined') return 'rejected';
+  return 'pending';
+}
+
+export interface AdminClubCreator {
+  id: string;
+  displayName: string;
+  username: string;
+  email: string;
+}
 
 export interface AdminClubItem {
   id: string;
@@ -48,8 +79,13 @@ export interface AdminClubItem {
   memberCount: number;
   profileImageUrl: string | null;
   coverImageUrl: string | null;
-  status?: string;
+  status: AdminClubStatus;
   createdAt: string;
+}
+
+export interface AdminClubDetail extends AdminClubItem {
+  declineReason: string | null;
+  createdBy: AdminClubCreator | null;
 }
 
 export interface AdminClubsSummary {
@@ -153,12 +189,13 @@ async function fetchAdminClubsSummary(): Promise<AdminClubsSummary> {
 
 /**
  * GET /admin/clubs
- * Paginated list of clubs with server-side search, locationScope filter, accurate member counts,
- * and overall dataset summary stats.
+ * Paginated list of clubs with server-side search, locationScope filter, status filter,
+ * accurate member counts, and overall dataset summary stats.
  */
 export async function listAdminClubs(params: {
   search?: string;
   locationScope?: ClubLocationScope;
+  status?: AdminClubStatus;
   page?: number;
   size?: number;
 }): Promise<AdminClubsListResponse> {
@@ -173,6 +210,10 @@ export async function listAdminClubs(params: {
 
   if (params.locationScope) {
     query = query.eq('location_scope', params.locationScope);
+  }
+
+  if (params.status) {
+    query = query.eq('status', adminStatusToDbStatus(params.status));
   }
 
   if (params.search && params.search.trim()) {
@@ -233,7 +274,7 @@ export async function listAdminClubs(params: {
     memberCount: memberCounts.get(club.id) ?? 0,
     profileImageUrl: normalizeImageUrl(club.profile_image_url),
     coverImageUrl: normalizeImageUrl(club.cover_image_url),
-    status: club.status || 'approved',
+    status: dbStatusToAdminStatus(club.status),
     createdAt: club.created_at,
   }));
 
@@ -246,10 +287,162 @@ export async function listAdminClubs(params: {
   };
 }
 
+async function resolveClubRowByIdOrHandle(idOrHandle: string): Promise<any | null> {
+  const trimmed = idOrHandle.trim();
+  if (UUID_REGEX.test(trimmed)) {
+    const { data, error } = await supabase
+      .from(CLUBS_TABLE)
+      .select('*')
+      .eq('id', trimmed)
+      .maybeSingle();
+    if (error) throw error;
+    return data ?? null;
+  }
+
+  const sanitizedTag = trimmed.replace(/^@/, '');
+  const { data, error } = await supabase
+    .from(CLUBS_TABLE)
+    .select('*')
+    .ilike('tag', sanitizedTag)
+    .maybeSingle();
+  if (error) throw error;
+  return data ?? null;
+}
+
+async function buildAdminClubDetail(club: any): Promise<AdminClubDetail> {
+  const [memberCountRes, creatorRes] = await Promise.all([
+    supabase
+      .from(CLUB_MEMBERS_TABLE)
+      .select('*', { count: 'exact', head: true })
+      .eq('club_id', club.id),
+    club.created_by
+      ? supabase
+          .from(PROFILES_TABLE)
+          .select('id, first_name, last_name, username, email')
+          .eq('id', club.created_by)
+          .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+  ]);
+
+  const memberCount =
+    !memberCountRes.error && typeof memberCountRes.count === 'number'
+      ? memberCountRes.count
+      : (typeof club.members_count === 'number' ? club.members_count : 0);
+
+  let createdBy: AdminClubCreator | null = null;
+  if (club.created_by) {
+    const creator = !creatorRes.error ? creatorRes.data : null;
+    const displayName =
+      [creator?.first_name, creator?.last_name].filter(Boolean).join(' ').trim() ||
+      creator?.username ||
+      'Unknown User';
+
+    createdBy = {
+      id: creator?.id || club.created_by,
+      displayName,
+      username: creator?.username || '',
+      email: creator?.email || '',
+    };
+  }
+
+  const rawDeclineReason =
+    typeof club.decline_reason === 'string' && club.decline_reason.trim()
+      ? club.decline_reason.trim()
+      : null;
+
+  return {
+    id: club.id,
+    clubId: club.tag ? (club.tag.startsWith('@') ? club.tag : `@${club.tag}`) : club.id,
+    name: club.name || '',
+    tag: club.tag || '',
+    description: club.description || '',
+    locationScope: normalizeLocationScope(club.location_scope),
+    locationText: club.location_text || '',
+    country: club.country ?? null,
+    countryCode: club.country_code ?? null,
+    regions: Array.isArray(club.regions) ? club.regions : [],
+    theme: club.theme || 'green',
+    isPrivate: Boolean(club.is_private),
+    isOfficial: Boolean(club.is_official),
+    memberCount,
+    profileImageUrl: normalizeImageUrl(club.profile_image_url),
+    coverImageUrl: normalizeImageUrl(club.cover_image_url),
+    status: dbStatusToAdminStatus(club.status),
+    declineReason: rawDeclineReason,
+    createdAt: club.created_at,
+    createdBy,
+  };
+}
+
+/**
+ * GET /admin/clubs/:id
+ * Fetch full details for a single club including memberCount, status, declineReason, and createdBy.
+ */
+export async function getAdminClubById(clubIdOrHandle: string): Promise<AdminClubDetail | null> {
+  const club = await resolveClubRowByIdOrHandle(clubIdOrHandle);
+  if (!club) return null;
+  return buildAdminClubDetail(club);
+}
+
+/**
+ * PATCH /admin/clubs/:id/status
+ * Approve ('active' -> DB 'approved') or decline ('declined' -> DB 'rejected') a club.
+ * Persists optional decline_reason when supported by the schema (with safe fallback if not yet migrated).
+ */
+export async function updateAdminClubStatus(
+  clubIdOrHandle: string,
+  input: { status: 'active' | 'declined'; reason?: string }
+): Promise<AdminClubDetail> {
+  const existing = await resolveClubRowByIdOrHandle(clubIdOrHandle);
+  if (!existing) {
+    throw { status: 404, message: 'Club not found' };
+  }
+
+  const dbStatus = adminStatusToDbStatus(input.status);
+  const patch: Record<string, any> = {
+    status: dbStatus,
+    approved_at: dbStatus === 'approved' ? new Date().toISOString() : null,
+    decline_reason: dbStatus === 'rejected' ? (input.reason ?? null) : null,
+  };
+
+  let { data: updated, error } = await supabase
+    .from(CLUBS_TABLE)
+    .update(patch)
+    .eq('id', existing.id)
+    .select('*')
+    .maybeSingle();
+
+  // Safe fallback if migration 044 (decline_reason) has not been executed yet
+  if (error && error.message?.includes('decline_reason')) {
+    delete patch.decline_reason;
+    const retry = await supabase
+      .from(CLUBS_TABLE)
+      .update(patch)
+      .eq('id', existing.id)
+      .select('*')
+      .maybeSingle();
+    updated = retry.data;
+    error = retry.error;
+  }
+
+  if (error) throw error;
+  if (!updated) {
+    throw { status: 404, message: 'Club not found' };
+  }
+
+  // Reflect submitted reason in response even if decline_reason column fallback was triggered
+  if (dbStatus === 'rejected' && updated.decline_reason === undefined) {
+    updated.decline_reason = input.reason ?? null;
+  }
+
+  return buildAdminClubDetail(updated);
+}
+
 /**
  * POST /admin/clubs
  * Creates a club via the existing communityService.createClub pipeline with uniqueness check on clubId,
- * immediate approval so it appears in the mobile app right away, and server-authorized isOfficial support.
+ * immediate approval (status: 'active' / DB 'approved') so it appears in the mobile app right away,
+ * and server-authorized isOfficial support.
  */
 export async function createAdminClub(
   input: AdminCreateClubInput,
@@ -310,7 +503,7 @@ export async function createAdminClub(
     memberCount: created.membersCount ?? 1,
     profileImageUrl: normalizeImageUrl(created.profileImageUrl),
     coverImageUrl: normalizeImageUrl(created.coverImageUrl),
-    status: created.status,
+    status: dbStatusToAdminStatus(created.status),
     createdAt: created.createdAt,
   };
 }

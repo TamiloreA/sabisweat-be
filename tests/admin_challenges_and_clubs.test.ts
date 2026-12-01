@@ -276,6 +276,7 @@ describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
           memberCount: 42,
           profileImageUrl: 'https://cdn.test/p.jpg',
           coverImageUrl: 'https://cdn.test/c.jpg',
+          status: 'active',
           createdAt: '2026-12-01T00:00:00.000Z',
         },
       ],
@@ -285,7 +286,7 @@ describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
       summary: { totalClubs: 15, officialClubs: 3, reportedClubs: 2 },
     });
 
-    const req = { query: { search: 'lagos', page: '1', size: '20' } } as unknown as Request;
+    const req = { query: { search: 'lagos', status: 'active', page: '1', size: '20' } } as unknown as Request;
     const { res, getStatus, getBody } = createMockRes();
     const next = jest.fn();
 
@@ -295,19 +296,218 @@ describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
     expect(spy).toHaveBeenCalledWith({
       search: 'lagos',
       locationScope: undefined,
+      status: 'active',
       page: 1,
       size: 20,
     });
     expect(getBody().data[0].locationScope).toBe('multiple');
+    expect(getBody().data[0].status).toBe('active');
     expect(getBody().data[0].memberCount).toBe(42);
     expect(getBody().summary).toEqual({ totalClubs: 15, officialClubs: 3, reportedClubs: 2 });
   });
 
-  it('GET /admin/clubs rejects invalid locationScope with 400', async () => {
-    const req = { query: { locationScope: 'planet' } } as unknown as Request;
-    const { res, getStatus } = createMockRes();
-    await adminClubController.listAdminClubs(req, res, jest.fn());
-    expect(getStatus()).toBe(400);
+  it('GET /admin/clubs rejects invalid locationScope or invalid status with 400', async () => {
+    const req1 = { query: { locationScope: 'planet' } } as unknown as Request;
+    const { res: res1, getStatus: getStatus1 } = createMockRes();
+    await adminClubController.listAdminClubs(req1, res1, jest.fn());
+    expect(getStatus1()).toBe(400);
+
+    const req2 = { query: { status: 'deleted' } } as unknown as Request;
+    const { res: res2, getStatus: getStatus2 } = createMockRes();
+    await adminClubController.listAdminClubs(req2, res2, jest.fn());
+    expect(getStatus2()).toBe(400);
+  });
+
+  it('maps DB club_status enum values cleanly to admin statuses and back', () => {
+    expect(adminClubService.dbStatusToAdminStatus('approved')).toBe('active');
+    expect(adminClubService.dbStatusToAdminStatus('pending')).toBe('pending');
+    expect(adminClubService.dbStatusToAdminStatus('rejected')).toBe('declined');
+    expect(adminClubService.adminStatusToDbStatus('active')).toBe('approved');
+    expect(adminClubService.adminStatusToDbStatus('pending')).toBe('pending');
+    expect(adminClubService.adminStatusToDbStatus('declined')).toBe('rejected');
+  });
+
+  it('GET /admin/clubs/:id returns full club details with createdBy, status, and declineReason', async () => {
+    const clubUuid = '43bf4206-8d65-4f35-985e-5bb49dfa68c0';
+    const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'clubs') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({
+                data: {
+                  id: clubUuid,
+                  name: 'Lagos Movers',
+                  tag: 'lagos_movers',
+                  description: 'Community walking group',
+                  location_scope: 'single',
+                  location_text: 'Lagos, Nigeria',
+                  country: 'Nigeria',
+                  country_code: 'NG',
+                  regions: ['Lagos'],
+                  theme: 'green',
+                  is_private: false,
+                  is_official: false,
+                  profile_image_url: 'https://cdn.test/p.jpg',
+                  cover_image_url: '',
+                  status: 'pending',
+                  decline_reason: null,
+                  created_at: '2026-12-01T09:00:00.000Z',
+                  created_by: 'creator-1',
+                },
+                error: null,
+              }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'club_members') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockResolvedValue({ count: 7, error: null }),
+          }),
+        } as any;
+      }
+      if (table === 'profiles') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({
+                data: {
+                  id: 'creator-1',
+                  first_name: 'Tami',
+                  last_name: 'Akin',
+                  username: 'tami',
+                  email: 'tami@sabisweat.com',
+                },
+                error: null,
+              }),
+            }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const req = { params: { id: clubUuid } } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+    await adminClubController.getAdminClubById(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(getBody()).toEqual({
+      id: clubUuid,
+      clubId: '@lagos_movers',
+      name: 'Lagos Movers',
+      tag: 'lagos_movers',
+      description: 'Community walking group',
+      locationScope: 'single',
+      locationText: 'Lagos, Nigeria',
+      country: 'Nigeria',
+      countryCode: 'NG',
+      regions: ['Lagos'],
+      theme: 'green',
+      isPrivate: false,
+      isOfficial: false,
+      memberCount: 7,
+      profileImageUrl: 'https://cdn.test/p.jpg',
+      coverImageUrl: null,
+      status: 'pending',
+      declineReason: null,
+      createdAt: '2026-12-01T09:00:00.000Z',
+      createdBy: {
+        id: 'creator-1',
+        displayName: 'Tami Akin',
+        username: 'tami',
+        email: 'tami@sabisweat.com',
+      },
+    });
+    fromSpy.mockRestore();
+  });
+
+  it('PATCH /admin/clubs/:id/status approves (active -> approved) and declines (declined -> rejected) with reason', async () => {
+    const clubUuid = '43bf4206-8d65-4f35-985e-5bb49dfa68c0';
+    const updateMock = jest.fn().mockReturnValue({
+      eq: jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          maybeSingle: jest.fn().mockResolvedValue({
+            data: {
+              id: clubUuid,
+              name: 'Lagos Movers',
+              tag: 'lagos_movers',
+              description: 'Community walking group',
+              location_scope: 'single',
+              location_text: 'Lagos, Nigeria',
+              country: 'Nigeria',
+              country_code: 'NG',
+              regions: ['Lagos'],
+              theme: 'green',
+              is_private: false,
+              is_official: false,
+              profile_image_url: null,
+              cover_image_url: null,
+              status: 'rejected',
+              decline_reason: 'Duplicate club name',
+              created_at: '2026-12-01T09:00:00.000Z',
+              created_by: null,
+            },
+            error: null,
+          }),
+        }),
+      }),
+    });
+
+    const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'clubs') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({
+                data: { id: clubUuid, status: 'pending' },
+                error: null,
+              }),
+            }),
+          }),
+          update: updateMock,
+        } as any;
+      }
+      if (table === 'club_members') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockResolvedValue({ count: 1, error: null }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const req = {
+      params: { id: clubUuid },
+      body: { status: 'declined', reason: 'Duplicate club name' },
+    } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+    await adminClubController.updateAdminClubStatus(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(updateMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'rejected',
+        approved_at: null,
+        decline_reason: 'Duplicate club name',
+      })
+    );
+    expect(getBody().status).toBe('declined');
+    expect(getBody().declineReason).toBe('Duplicate club name');
+
+    // Invalid moderation status (e.g. pending) rejected with 400
+    const badReq = {
+      params: { id: clubUuid },
+      body: { status: 'pending' },
+    } as unknown as Request;
+    const { res: badRes, getStatus: badStatus } = createMockRes();
+    await adminClubController.updateAdminClubStatus(badReq, badRes, jest.fn());
+    expect(badStatus()).toBe(400);
+
+    fromSpy.mockRestore();
   });
 
   it('POST /admin/clubs creates an official approved club via communityService.createClub', async () => {
@@ -392,6 +592,7 @@ describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
       { approveImmediately: true, allowOfficial: true }
     );
     expect(getBody().data.isOfficial).toBe(true);
+    expect(getBody().data.status).toBe('active');
     expect(getBody().data.coverImageUrl).toBe('https://storage.test/cover.png');
     expect(getBody().data.profileImageUrl).toBe('https://storage.test/profile.png');
     fromSpy.mockRestore();
