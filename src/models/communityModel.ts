@@ -220,6 +220,8 @@ export interface CreateClubInput {
   regions?: string[];
   countries?: ClubCountry[];
   coverImageUrl?: string;
+  coverImageBase64?: string;
+  heroImageBase64?: string;
   profileImageUrl?: string;
   profileImageBase64?: string;
   isPrivate?: boolean;

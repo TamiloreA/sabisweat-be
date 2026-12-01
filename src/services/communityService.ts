@@ -1082,7 +1082,16 @@ export async function getPostById(postId: string, userId?: string): Promise<Feed
   };
 }
 
-export async function createClub(input: CreateClubInput, author: AuthClaims): Promise<ClubDetail> {
+export interface CreateClubOptions {
+  approveImmediately?: boolean;
+  allowOfficial?: boolean;
+}
+
+export async function createClub(
+  input: CreateClubInput,
+  author: AuthClaims,
+  options: CreateClubOptions = {}
+): Promise<ClubDetail> {
   await ensureProfileExists(author.sub);
 
   const clubId = randomUUID();
@@ -1105,6 +1114,25 @@ export async function createClub(input: CreateClubInput, author: AuthClaims): Pr
     }
   }
 
+  let coverImageUrl = input.coverImageUrl ?? '';
+  const coverBase64 = input.heroImageBase64 || input.coverImageBase64;
+  if (coverBase64) {
+    const parsed = parseBase64Image(coverBase64);
+    if (parsed) {
+      const path = `clubs/${clubId}/cover_${randomUUID()}.${parsed.extension}`;
+      const { error: uploadError } = await supabase.storage
+        .from(IMAGES_BUCKET)
+        .upload(path, parsed.buffer, { contentType: parsed.contentType });
+
+      if (!uploadError) {
+        const { data: urlData } = supabase.storage.from(IMAGES_BUCKET).getPublicUrl(path);
+        coverImageUrl = urlData.publicUrl;
+      } else {
+        console.warn('Club cover image upload failed:', uploadError.message);
+      }
+    }
+  }
+
   const tagValue = (input.clubId ? input.clubId.trim().replace(/^@/, '') : input.tag) ?? 'General';
 
   const locationScope = input.locationScope ?? (
@@ -1112,6 +1140,9 @@ export async function createClub(input: CreateClubInput, author: AuthClaims): Pr
       ? 'multiple'
       : (input.country ? 'single' : 'global')
   );
+
+  const isApprovedImmediately = Boolean(options.approveImmediately);
+  const isOfficial = options.allowOfficial ? Boolean(input.isOfficial) : false;
 
   const rowToInsert: Record<string, any> = {
     id: clubId,
@@ -1124,10 +1155,12 @@ export async function createClub(input: CreateClubInput, author: AuthClaims): Pr
     country_code: input.countryCode ?? null,
     regions: input.regions ?? [],
     countries: input.countries ?? null,
-    cover_image_url: input.coverImageUrl ?? '',
+    cover_image_url: coverImageUrl,
     profile_image_url: profileImageUrl,
     theme: input.theme ?? 'green',
-    status: 'pending',
+    status: isApprovedImmediately ? 'approved' : 'pending',
+    ...(isApprovedImmediately ? { approved_at: new Date().toISOString() } : {}),
+    is_official: isOfficial,
     created_by: author.sub,
     is_private: input.isPrivate ?? true,
   };
@@ -1139,12 +1172,17 @@ export async function createClub(input: CreateClubInput, author: AuthClaims): Pr
     .select()
     .single();
 
-  if (clubError && clubError.message?.includes('location_scope')) {
-    delete rowToInsert.location_scope;
-    delete rowToInsert.country;
-    delete rowToInsert.country_code;
-    delete rowToInsert.regions;
-    delete rowToInsert.countries;
+  if (clubError && (clubError.message?.includes('location_scope') || clubError.message?.includes('is_official'))) {
+    if (clubError.message?.includes('location_scope')) {
+      delete rowToInsert.location_scope;
+      delete rowToInsert.country;
+      delete rowToInsert.country_code;
+      delete rowToInsert.regions;
+      delete rowToInsert.countries;
+    }
+    if (clubError.message?.includes('is_official')) {
+      delete rowToInsert.is_official;
+    }
     const retry = await supabase
       .from(CLUBS_TABLE)
       .insert(rowToInsert)
@@ -1167,9 +1205,11 @@ export async function createClub(input: CreateClubInput, author: AuthClaims): Pr
 
   if (memberError) throw memberError;
 
-  handleClubPendingApprovalEvent(clubId, author.sub).catch((err) =>
-    console.warn('[communityService] Failed to notify admins of pending club:', err)
-  );
+  if (!isApprovedImmediately) {
+    handleClubPendingApprovalEvent(clubId, author.sub).catch((err) =>
+      console.warn('[communityService] Failed to notify admins of pending club:', err)
+    );
+  }
 
   return {
     id: clubData.id,
@@ -1186,6 +1226,7 @@ export async function createClub(input: CreateClubInput, author: AuthClaims): Pr
     coverImageUrl: clubData.cover_image_url,
     profileImageUrl: clubData.profile_image_url,
     theme: clubData.theme,
+    isOfficial: Boolean(clubData.is_official ?? isOfficial),
     status: clubData.status,
     membersCount: 1,
     joinStatus: 'joined',

@@ -21,6 +21,7 @@ import emailNotificationRoutes from './routes/emailNotificationRoutes';
 import notificationRoutes from './routes/notificationRoutes';
 import adminPushRoutes from './routes/adminPushRoutes';
 import adminChallengeRoutes from './routes/adminChallengeRoutes';
+import adminClubRoutes from './routes/adminClubRoutes';
 import adminTriviaRoutes from './routes/adminTriviaRoutes';
 import searchRoutes from './routes/searchRoutes';
 import supportRoutes from './routes/supportRoutes';
@@ -145,6 +146,11 @@ app.use('/api/v1/partner-portal', partnerPortalRoutes);
 app.use('/admin/challenges', adminChallengeRoutes);
 app.use('/v1/admin/challenges', adminChallengeRoutes);
 app.use('/api/v1/admin/challenges', adminChallengeRoutes);
+
+// Admin Clubs — mounted at root /admin/clubs, /v1, and /api/v1
+app.use('/admin/clubs', adminClubRoutes);
+app.use('/v1/admin/clubs', adminClubRoutes);
+app.use('/api/v1/admin/clubs', adminClubRoutes);
 
 // Admin Trivia — alias mounted at /admin/trivia, /v1/admin/trivia, and /api/v1/admin/trivia
 app.use('/admin/trivia', adminTriviaRoutes);

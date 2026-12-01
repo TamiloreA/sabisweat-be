@@ -2,20 +2,38 @@
  * Admin Challenge Controller
  *
  * Handles management of challenges from the Sabi Sweat Admin Web Portal.
- * Automatically marks admin-created challenges as official Sabi Sweat challenges (is_official: true).
+ * Automatically marks admin-created challenges as official Sabi Sweat challenges
+ * using the existing challengeService ownership mechanism (is_official: true, creator_type: 'sabi_sweat').
  */
 
-import { randomUUID } from 'crypto';
 import { Request, Response, NextFunction } from 'express';
 import { supabase } from '../config/database';
 import * as challengeService from '../services/challengeService';
-import type { ChallengeCreatorType } from '../models/challengeModel';
+import {
+  isBase64ImageDataUrl,
+  uploadValidatedBase64Image,
+  validateAndParseBase64Image,
+} from '../utils/imageUpload';
 
-const IMAGES_BUCKET = 'community-images';
-const DATA_URL_PREFIX = /^data:(image\/[\w+.-]+);base64,/;
+const VALID_GOAL_TYPES = new Set(['daily_step', 'steps_goal', 'most_steps', 'steps']);
+const VALID_REWARD_IDS = new Set([
+  'emerald',
+  'silver',
+  'gold',
+  'bronze',
+  'sapphire',
+  'ruby',
+  'amethyst',
+]);
 const VALID_WHO_CAN_JOIN = new Set(['everyone', 'club_members']);
 const VALID_LEADERBOARD_VISIBILITY = new Set(['public', 'private']);
-const VALID_CREATOR_TYPES = new Set<ChallengeCreatorType>(['sabi_sweat', 'club']);
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const HTTP_URL_REGEX = /^https?:\/\//i;
+
+const MAX_TITLE_LENGTH = 35;
+const MAX_DESCRIPTION_LENGTH = 250;
+const MAX_REWARD_TEXT_LENGTH = 30;
+const MAX_RULES_COUNT = 5;
 
 function parseOptionalString(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
@@ -43,42 +61,36 @@ function parseStringArray(value: unknown): string[] | undefined {
     .filter((item) => item.length > 0);
 }
 
-function parseBase64Image(input: string): { buffer: Buffer; contentType: string; extension: string } | null {
-  if (!input || typeof input !== 'string') return null;
-  const match = input.match(DATA_URL_PREFIX);
-  const base64Data = match ? input.replace(DATA_URL_PREFIX, '') : input;
-  const contentType = match ? match[1] : 'image/jpeg';
-  const extension = contentType.split('/')[1]?.replace('+xml', '') || 'jpg';
+async function resolveCoHostClubId(rawClubId: string): Promise<string> {
+  const trimmed = rawClubId.trim();
+  let club: { id: string; status: string } | null = null;
 
-  try {
-    const buffer = Buffer.from(base64Data, 'base64');
-    if (buffer.length === 0) return null;
-    return { buffer, contentType, extension };
-  } catch {
-    return null;
-  }
-}
-
-async function uploadAdminChallengeImage(
-  challengeId: string,
-  prefix: 'hero' | 'challenge',
-  base64Input: string
-): Promise<string | null> {
-  const parsed = parseBase64Image(base64Input);
-  if (!parsed) return null;
-
-  const storagePath = `challenges/${challengeId}/${prefix}_${randomUUID()}.${parsed.extension}`;
-  const { error: uploadErr } = await supabase.storage
-    .from(IMAGES_BUCKET)
-    .upload(storagePath, parsed.buffer, { contentType: parsed.contentType });
-
-  if (uploadErr) {
-    console.warn(`[adminChallengeController] ${prefix} image upload failed:`, uploadErr.message);
-    return null;
+  if (UUID_REGEX.test(trimmed)) {
+    const { data, error } = await supabase
+      .from('clubs')
+      .select('id, status')
+      .eq('id', trimmed)
+      .maybeSingle();
+    if (error) throw error;
+    club = data;
+  } else {
+    const sanitizedTag = trimmed.replace(/^@/, '');
+    const { data, error } = await supabase
+      .from('clubs')
+      .select('id, status')
+      .ilike('tag', sanitizedTag)
+      .maybeSingle();
+    if (error) throw error;
+    club = data;
   }
 
-  const { data: urlData } = supabase.storage.from(IMAGES_BUCKET).getPublicUrl(storagePath);
-  return urlData.publicUrl;
+  if (!club) {
+    throw { status: 404, message: 'Co-host club not found' };
+  }
+  if (club.status !== 'approved') {
+    throw { status: 403, message: 'Co-host club must be approved' };
+  }
+  return club.id;
 }
 
 export const createAdminChallenge = async (req: Request, res: Response, next: NextFunction) => {
@@ -108,8 +120,6 @@ export const createAdminChallenge = async (req: Request, res: Response, next: Ne
       hostLogoUrl,
       hostClubId,
       coHostClubId,
-      isOfficial,
-      creatorType,
       whoCanJoin,
       leaderboardVisibility,
       hasPrizeDraw,
@@ -117,10 +127,20 @@ export const createAdminChallenge = async (req: Request, res: Response, next: Ne
       prizeCurrency,
     } = req.body ?? {};
 
+    // 1. Required fields & string length validations
     if (typeof title !== 'string' || !title.trim()) {
       res.status(400).json({ success: false, message: 'title is required' });
       return;
     }
+    const cleanTitle = title.trim();
+    if (cleanTitle.length > MAX_TITLE_LENGTH) {
+      res.status(400).json({
+        success: false,
+        message: `title must be at most ${MAX_TITLE_LENGTH} characters`,
+      });
+      return;
+    }
+
     if (typeof startAt !== 'string' || !startAt.trim()) {
       res.status(400).json({ success: false, message: 'startAt is required' });
       return;
@@ -130,84 +150,243 @@ export const createAdminChallenge = async (req: Request, res: Response, next: Ne
       return;
     }
 
-    const parsedWhoCanJoin = parseOptionalString(whoCanJoin);
-    if (parsedWhoCanJoin && !VALID_WHO_CAN_JOIN.has(parsedWhoCanJoin)) {
-      res.status(400).json({ success: false, message: "whoCanJoin must be 'everyone' or 'club_members'" });
+    const startDate = new Date(startAt.trim());
+    const endDate = new Date(endAt.trim());
+    if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+      res.status(400).json({ success: false, message: 'Invalid startAt or endAt date format' });
+      return;
+    }
+    if (endDate <= startDate) {
+      res.status(400).json({ success: false, message: 'endAt must be after startAt' });
       return;
     }
 
-    const parsedLeaderboardVisibility = parseOptionalString(leaderboardVisibility);
-    if (parsedLeaderboardVisibility && !VALID_LEADERBOARD_VISIBILITY.has(parsedLeaderboardVisibility)) {
-      res.status(400).json({ success: false, message: "leaderboardVisibility must be 'public' or 'private'" });
+    const cleanDescription = parseOptionalString(description);
+    if (cleanDescription && cleanDescription.length > MAX_DESCRIPTION_LENGTH) {
+      res.status(400).json({
+        success: false,
+        message: `description must be at most ${MAX_DESCRIPTION_LENGTH} characters`,
+      });
       return;
     }
 
-    const parsedCreatorType = parseOptionalString(creatorType) as ChallengeCreatorType | undefined;
-    if (parsedCreatorType && !VALID_CREATOR_TYPES.has(parsedCreatorType)) {
-      res.status(400).json({ success: false, message: "creatorType must be 'sabi_sweat' or 'club'" });
+    const cleanRewardText = parseOptionalString(rewardText);
+    if (cleanRewardText && cleanRewardText.length > MAX_REWARD_TEXT_LENGTH) {
+      res.status(400).json({
+        success: false,
+        message: `rewardText must be at most ${MAX_REWARD_TEXT_LENGTH} characters`,
+      });
       return;
     }
 
+    // 2. Reward badge identifier validation (all 7 mobile badges)
+    const rawRewardId = parseOptionalString(rewardId);
+    const normalizedRewardId = rawRewardId ? rawRewardId.toLowerCase() : undefined;
+    if (normalizedRewardId && !VALID_REWARD_IDS.has(normalizedRewardId)) {
+      res.status(400).json({
+        success: false,
+        message: `rewardId must be one of: ${Array.from(VALID_REWARD_IDS).join(', ')}`,
+      });
+      return;
+    }
+
+    // 3. Goal type & goal value validation
+    const rawGoalType = parseOptionalString(goalType);
+    const normalizedGoalType = rawGoalType ? rawGoalType.toLowerCase() : 'steps';
+    if (!VALID_GOAL_TYPES.has(normalizedGoalType)) {
+      res.status(400).json({
+        success: false,
+        message: "goalType must be one of 'daily_step', 'steps_goal', 'most_steps', or 'steps'",
+      });
+      return;
+    }
+
+    let parsedGoalValue: number | undefined;
+    if (goalValue !== undefined && goalValue !== null && goalValue !== '') {
+      const num = parseOptionalNumber(goalValue);
+      if (num === undefined || !Number.isInteger(num)) {
+        res.status(400).json({ success: false, message: 'goalValue must be an integer' });
+        return;
+      }
+      if (normalizedGoalType === 'most_steps') {
+        if (num < 0) {
+          res.status(400).json({ success: false, message: 'goalValue must be 0 or greater' });
+          return;
+        }
+      } else if (num < 1) {
+        res.status(400).json({
+          success: false,
+          message: `goalValue must be a positive integer for ${normalizedGoalType}`,
+        });
+        return;
+      }
+      parsedGoalValue = num;
+    }
+
+    // 4. Rules & optional legacy goals validation
     if (rules !== undefined && !Array.isArray(rules)) {
       res.status(400).json({ success: false, message: 'rules must be an array of strings' });
       return;
     }
+    const parsedRules = parseStringArray(rules);
+    if (parsedRules && parsedRules.length > MAX_RULES_COUNT) {
+      res.status(400).json({
+        success: false,
+        message: `A maximum of ${MAX_RULES_COUNT} rules is allowed`,
+      });
+      return;
+    }
+
     if (goals !== undefined && !Array.isArray(goals)) {
       res.status(400).json({ success: false, message: 'goals must be an array of strings' });
       return;
     }
 
+    // 5. Participant limit, visibility, and join scope validation
+    let parsedMaxParticipants: number | undefined;
+    if (maxParticipants !== undefined && maxParticipants !== null && maxParticipants !== '') {
+      const num = parseOptionalNumber(maxParticipants);
+      if (num === undefined || !Number.isInteger(num) || num < 1) {
+        res.status(400).json({
+          success: false,
+          message: 'maxParticipants must be a positive integer',
+        });
+        return;
+      }
+      parsedMaxParticipants = num;
+    }
+
+    const parsedWhoCanJoin = parseOptionalString(whoCanJoin);
+    if (parsedWhoCanJoin && !VALID_WHO_CAN_JOIN.has(parsedWhoCanJoin)) {
+      res.status(400).json({
+        success: false,
+        message: "whoCanJoin must be 'everyone' or 'club_members'",
+      });
+      return;
+    }
+
+    const parsedLeaderboardVisibility = parseOptionalString(leaderboardVisibility);
+    if (parsedLeaderboardVisibility && !VALID_LEADERBOARD_VISIBILITY.has(parsedLeaderboardVisibility)) {
+      res.status(400).json({
+        success: false,
+        message: "leaderboardVisibility must be 'public' or 'private'",
+      });
+      return;
+    }
+
+    // 6. Prize draw validation
+    const parsedHasPrizeDraw = parseOptionalBoolean(hasPrizeDraw) ?? false;
+    let parsedPrizeAmount: number | undefined;
+    const parsedPrizeCurrency = parseOptionalString(prizeCurrency)?.toUpperCase() ?? 'NGN';
+
+    if (parsedHasPrizeDraw) {
+      const num = parseOptionalNumber(prizeAmount);
+      if (num === undefined || num <= 0) {
+        res.status(400).json({
+          success: false,
+          message: 'prizeAmount must be a positive number when hasPrizeDraw is enabled',
+        });
+        return;
+      }
+      if (!parsedPrizeCurrency || parsedPrizeCurrency.length < 3 || parsedPrizeCurrency.length > 5) {
+        res.status(400).json({
+          success: false,
+          message: 'prizeCurrency must be a valid currency code (e.g. NGN, GBP, USD)',
+        });
+        return;
+      }
+      parsedPrizeAmount = num;
+    } else if (prizeAmount !== undefined && prizeAmount !== null && prizeAmount !== '') {
+      const num = parseOptionalNumber(prizeAmount);
+      if (num === undefined || num < 0) {
+        res.status(400).json({ success: false, message: 'prizeAmount must be a non-negative number' });
+        return;
+      }
+      parsedPrizeAmount = num;
+    }
+
+    // 7. Image validation (heroImageBase64 and optional challengeImage / challengeImageBase64)
+    let resolvedHeroImageBase64: string | undefined;
+    if (typeof heroImageBase64 === 'string' && heroImageBase64.trim()) {
+      validateAndParseBase64Image(heroImageBase64, 'heroImageBase64');
+      resolvedHeroImageBase64 = heroImageBase64.trim();
+    }
+
+    let resolvedChallengeImageUrl: string | undefined;
+    let resolvedChallengeImageBase64: string | undefined;
+
+    if (typeof challengeImageBase64 === 'string' && challengeImageBase64.trim()) {
+      validateAndParseBase64Image(challengeImageBase64, 'challengeImageBase64');
+      resolvedChallengeImageBase64 = challengeImageBase64.trim();
+    } else if (typeof challengeImage === 'string' && challengeImage.trim()) {
+      const trimmedChallengeImg = challengeImage.trim();
+      if (HTTP_URL_REGEX.test(trimmedChallengeImg)) {
+        resolvedChallengeImageUrl = trimmedChallengeImg;
+      } else {
+        // Admin dashboard sends base64 data URL under `challengeImage` — validate and upload to Storage
+        validateAndParseBase64Image(trimmedChallengeImg, 'challengeImage');
+        resolvedChallengeImageBase64 = trimmedChallengeImg;
+      }
+    }
+
+    // 8. Co-host club resolution & validation
+    const rawCoHostClubId = parseOptionalString(coHostClubId);
+    const resolvedCoHostClubId = rawCoHostClubId
+      ? await resolveCoHostClubId(rawCoHostClubId)
+      : undefined;
+
+    // 9. Location handling (preserve Global when country/region/cityTag are all omitted)
     const parsedCityTag = parseOptionalString(cityTag);
     const parsedCountry =
-      parseOptionalString(country) ?? (parsedCityTag?.toLowerCase() === 'london' ? 'United Kingdom' : 'Nigeria');
+      parseOptionalString(country) ??
+      (parsedCityTag
+        ? parsedCityTag.toLowerCase() === 'london'
+          ? 'United Kingdom'
+          : 'Nigeria'
+        : undefined);
     const parsedRegion = parseOptionalString(region) ?? parsedCityTag;
-    const parsedGoalValue = parseOptionalNumber(goalValue);
-    const parsedMaxParticipants = parseOptionalNumber(maxParticipants);
-    const parsedPrizeAmount = parseOptionalNumber(prizeAmount);
-    const parsedIsOfficial = parseOptionalBoolean(isOfficial);
-    const parsedHasPrizeDraw = parseOptionalBoolean(hasPrizeDraw);
 
     const userId = req.user?.id || 'admin-system';
 
+    // Server-enforced official ownership via existing challengeService source of truth
     const challenge = await challengeService.createChallenge(
       {
-        title: title.trim(),
+        title: cleanTitle,
         subtitle: parseOptionalString(subtitle),
-        description: parseOptionalString(description),
-        rewardText: parseOptionalString(rewardText),
-        rewardId: parseOptionalString(rewardId),
-        rules: parseStringArray(rules),
+        description: cleanDescription,
+        rewardText: cleanRewardText,
+        rewardId: normalizedRewardId,
+        rules: parsedRules,
         goals: parseStringArray(goals),
         sponsorText: parseOptionalString(sponsorText),
         heroImageUrl: parseOptionalString(heroImageUrl),
-        heroImageBase64: typeof heroImageBase64 === 'string' && heroImageBase64.trim() ? heroImageBase64 : undefined,
-        challengeImage: parseOptionalString(challengeImage),
-        challengeImageBase64:
-          typeof challengeImageBase64 === 'string' && challengeImageBase64.trim() ? challengeImageBase64 : undefined,
-        startAt: startAt.trim(),
-        endAt: endAt.trim(),
-        goalType: parseOptionalString(goalType) ?? 'steps',
+        heroImageBase64: resolvedHeroImageBase64,
+        challengeImage: resolvedChallengeImageUrl,
+        challengeImageBase64: resolvedChallengeImageBase64,
+        startAt: startDate.toISOString(),
+        endAt: endDate.toISOString(),
+        goalType: normalizedGoalType,
         goalValue: parsedGoalValue,
-        maxParticipants: parsedMaxParticipants !== undefined ? Math.max(1, Math.floor(parsedMaxParticipants)) : undefined,
+        maxParticipants: parsedMaxParticipants,
         cityTag: parsedCityTag,
         country: parsedCountry,
         region: parsedRegion,
-        isOfficial: parsedIsOfficial ?? true,
-        creatorType: parsedCreatorType ?? 'sabi_sweat',
+        isOfficial: true,
+        creatorType: 'sabi_sweat',
         hostName: parseOptionalString(hostName) ?? 'Sabi Sweat',
         hostLogoUrl: parseOptionalString(hostLogoUrl),
         hostClubId: parseOptionalString(hostClubId),
-        coHostClubId: parseOptionalString(coHostClubId),
+        coHostClubId: resolvedCoHostClubId,
         whoCanJoin: parsedWhoCanJoin ?? 'everyone',
         leaderboardVisibility: parsedLeaderboardVisibility ?? 'public',
-        hasPrizeDraw: parsedHasPrizeDraw ?? false,
+        hasPrizeDraw: parsedHasPrizeDraw,
         prizeAmount: parsedPrizeAmount,
-        prizeCurrency: parseOptionalString(prizeCurrency) ?? 'NGN',
+        prizeCurrency: parsedPrizeCurrency,
       },
       userId
     );
 
-    // Preserve all existing CreateChallengeResponse keys while exposing the full updated challenge metadata
+    // Preserve existing CreateChallengeResponse keys while returning full challenge metadata
     res.status(201).json({
       id: challenge.id,
       title: challenge.title,
@@ -355,6 +534,71 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
     const body = req.body ?? {};
     const updates: Record<string, any> = { updated_at: new Date().toISOString() };
 
+    if (body.title !== undefined) {
+      if (typeof body.title !== 'string' || !body.title.trim()) {
+        res.status(400).json({ success: false, message: 'title must be a non-empty string' });
+        return;
+      }
+      if (body.title.trim().length > MAX_TITLE_LENGTH) {
+        res.status(400).json({
+          success: false,
+          message: `title must be at most ${MAX_TITLE_LENGTH} characters`,
+        });
+        return;
+      }
+      updates.title = body.title.trim();
+    }
+
+    if (body.description !== undefined && body.description !== null) {
+      if (typeof body.description !== 'string') {
+        res.status(400).json({ success: false, message: 'description must be a string' });
+        return;
+      }
+      if (body.description.trim().length > MAX_DESCRIPTION_LENGTH) {
+        res.status(400).json({
+          success: false,
+          message: `description must be at most ${MAX_DESCRIPTION_LENGTH} characters`,
+        });
+        return;
+      }
+      updates.description = body.description.trim();
+    } else if (body.description === null) {
+      updates.description = null;
+    }
+
+    if (body.rewardText !== undefined && body.rewardText !== null) {
+      if (typeof body.rewardText !== 'string') {
+        res.status(400).json({ success: false, message: 'rewardText must be a string' });
+        return;
+      }
+      if (body.rewardText.trim().length > MAX_REWARD_TEXT_LENGTH) {
+        res.status(400).json({
+          success: false,
+          message: `rewardText must be at most ${MAX_REWARD_TEXT_LENGTH} characters`,
+        });
+        return;
+      }
+      updates.reward_text = body.rewardText.trim();
+    } else if (body.rewardText === null) {
+      updates.reward_text = null;
+    }
+
+    if (body.rewardId !== undefined) {
+      if (body.rewardId === null || body.rewardId === '') {
+        updates.reward_id = null;
+      } else {
+        const val = parseOptionalString(body.rewardId)?.toLowerCase();
+        if (!val || !VALID_REWARD_IDS.has(val)) {
+          res.status(400).json({
+            success: false,
+            message: `rewardId must be one of: ${Array.from(VALID_REWARD_IDS).join(', ')}`,
+          });
+          return;
+        }
+        updates.reward_id = val;
+      }
+    }
+
     if (body.whoCanJoin !== undefined && body.whoCanJoin !== null) {
       const val = parseOptionalString(body.whoCanJoin);
       if (!val || !VALID_WHO_CAN_JOIN.has(val)) {
@@ -373,21 +617,20 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
       updates.leaderboard_visibility = val;
     }
 
-    if (body.creatorType !== undefined && body.creatorType !== null) {
-      const val = parseOptionalString(body.creatorType) as ChallengeCreatorType | undefined;
-      if (!val || !VALID_CREATOR_TYPES.has(val)) {
-        res.status(400).json({ success: false, message: "creatorType must be 'sabi_sweat' or 'club'" });
-        return;
-      }
-      updates.creator_type = val;
-    }
-
     if (body.rules !== undefined) {
       if (body.rules !== null && !Array.isArray(body.rules)) {
         res.status(400).json({ success: false, message: 'rules must be an array of strings or null' });
         return;
       }
-      updates.rules = body.rules === null ? null : parseStringArray(body.rules);
+      const parsedRules = body.rules === null ? null : parseStringArray(body.rules);
+      if (parsedRules && parsedRules.length > MAX_RULES_COUNT) {
+        res.status(400).json({
+          success: false,
+          message: `A maximum of ${MAX_RULES_COUNT} rules is allowed`,
+        });
+        return;
+      }
+      updates.rules = parsedRules;
     }
 
     if (body.goals !== undefined) {
@@ -415,33 +658,14 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
       if (body.coHostClubId === null || body.coHostClubId === '') {
         updates.co_host_club_id = null;
       } else if (typeof body.coHostClubId === 'string') {
-        const { data: coClub } = await supabase
-          .from('clubs')
-          .select('id, status')
-          .eq('id', body.coHostClubId.trim())
-          .maybeSingle();
-
-        if (!coClub) {
-          res.status(404).json({ success: false, message: 'Co-host club not found' });
-          return;
-        }
-        if (coClub.status !== 'approved') {
-          res.status(403).json({ success: false, message: 'Co-host club must be approved' });
-          return;
-        }
-        updates.co_host_club_id = coClub.id;
+        updates.co_host_club_id = await resolveCoHostClubId(body.coHostClubId);
       }
     }
 
     const directAllowed = [
-      'title',
       'subtitle',
-      'description',
-      'rewardText',
-      'rewardId',
       'sponsorText',
       'heroImageUrl',
-      'challengeImage',
       'cityTag',
       'country',
       'region',
@@ -460,12 +684,28 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
       }
     }
 
+    if (body.goalType !== undefined) {
+      const rawType = parseOptionalString(body.goalType)?.toLowerCase();
+      if (!rawType || !VALID_GOAL_TYPES.has(rawType)) {
+        res.status(400).json({
+          success: false,
+          message: "goalType must be one of 'daily_step', 'steps_goal', 'most_steps', or 'steps'",
+        });
+        return;
+      }
+      updates.goal_type = challengeService.normalizeGoalType(rawType, body.title, body.subtitle);
+    }
+
     if (body.goalValue !== undefined) {
       if (body.goalValue === null) {
         updates.goal_value = null;
       } else {
         const parsed = parseOptionalNumber(body.goalValue);
-        if (parsed !== undefined) updates.goal_value = parsed;
+        if (parsed === undefined || !Number.isInteger(parsed) || parsed < 0) {
+          res.status(400).json({ success: false, message: 'goalValue must be a non-negative integer' });
+          return;
+        }
+        updates.goal_value = parsed;
       }
     }
 
@@ -474,7 +714,11 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
         updates.max_participants = null;
       } else {
         const parsed = parseOptionalNumber(body.maxParticipants);
-        if (parsed !== undefined) updates.max_participants = Math.max(1, Math.floor(parsed));
+        if (parsed === undefined || !Number.isInteger(parsed) || parsed < 1) {
+          res.status(400).json({ success: false, message: 'maxParticipants must be a positive integer' });
+          return;
+        }
+        updates.max_participants = parsed;
       }
     }
 
@@ -483,7 +727,11 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
         updates.prize_amount = 0;
       } else {
         const parsed = parseOptionalNumber(body.prizeAmount);
-        if (parsed !== undefined) updates.prize_amount = parsed;
+        if (parsed === undefined || parsed < 0) {
+          res.status(400).json({ success: false, message: 'prizeAmount must be a non-negative number' });
+          return;
+        }
+        updates.prize_amount = parsed;
       }
     }
 
@@ -492,27 +740,41 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
       if (parsed !== undefined) updates.has_prize_draw = parsed;
     }
 
-    if (body.isOfficial !== undefined) {
-      const parsed = parseOptionalBoolean(body.isOfficial);
-      if (parsed !== undefined) updates.is_official = parsed;
-    }
-
-    if (body.goalType !== undefined) {
-      updates.goal_type = challengeService.normalizeGoalType(body.goalType, body.title, body.subtitle);
-    }
-
     if (typeof body.heroImageBase64 === 'string' && body.heroImageBase64.trim()) {
-      const uploadedHeroUrl = await uploadAdminChallengeImage(id, 'hero', body.heroImageBase64);
-      if (uploadedHeroUrl) {
-        updates.hero_image_url = uploadedHeroUrl;
-      }
-      updates.hero_image_base64 = body.heroImageBase64;
+      const uploadedHeroUrl = await uploadValidatedBase64Image(
+        `challenges/${id}`,
+        'hero',
+        body.heroImageBase64,
+        'heroImageBase64'
+      );
+      updates.hero_image_url = uploadedHeroUrl;
+      updates.hero_image_base64 = body.heroImageBase64.trim();
     }
 
     if (typeof body.challengeImageBase64 === 'string' && body.challengeImageBase64.trim()) {
-      const uploadedChallengeUrl = await uploadAdminChallengeImage(id, 'challenge', body.challengeImageBase64);
-      if (uploadedChallengeUrl) {
-        updates.challenge_image = uploadedChallengeUrl;
+      const uploadedChallengeUrl = await uploadValidatedBase64Image(
+        `challenges/${id}`,
+        'challenge',
+        body.challengeImageBase64,
+        'challengeImageBase64'
+      );
+      updates.challenge_image = uploadedChallengeUrl;
+    } else if (body.challengeImage !== undefined) {
+      if (body.challengeImage === null || body.challengeImage === '') {
+        updates.challenge_image = null;
+      } else if (typeof body.challengeImage === 'string') {
+        const trimmedImg = body.challengeImage.trim();
+        if (HTTP_URL_REGEX.test(trimmedImg)) {
+          updates.challenge_image = trimmedImg;
+        } else if (isBase64ImageDataUrl(trimmedImg) || trimmedImg.length > 0) {
+          const uploadedChallengeUrl = await uploadValidatedBase64Image(
+            `challenges/${id}`,
+            'challenge',
+            trimmedImg,
+            'challengeImage'
+          );
+          updates.challenge_image = uploadedChallengeUrl;
+        }
       }
     }
 
@@ -550,7 +812,11 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
     }
 
     res.status(200).json(data);
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.status) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
     next(error);
   }
 };

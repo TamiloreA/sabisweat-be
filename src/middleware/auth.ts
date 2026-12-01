@@ -4,7 +4,9 @@ export interface AuthClaims {
   sub: string;
   id: string;
   email?: string;
+  role?: string;
   exp?: number;
+  app_metadata?: Record<string, any>;
   user_metadata?: Record<string, any>;
 }
 
@@ -56,5 +58,57 @@ export const requireAuth = (req: Request, res: Response, next: NextFunction): vo
 
   req.user = { ...claims, id: claims.sub };
   req.token = token;
+  next();
+};
+
+/**
+ * Checks whether the decoded JWT claims belong to an authorized SabiSweat administrator.
+ * Matches accounts provisioned via `scripts/create_admin.js` (app_metadata / user_metadata)
+ * as well as optional `ADMIN_EMAILS` environment whitelist and Supabase `service_role` tokens.
+ */
+export function isAdminClaims(user?: AuthClaims): boolean {
+  if (!user) return false;
+
+  if (user.role === 'service_role') return true;
+
+  const appMeta = user.app_metadata ?? {};
+  if (
+    appMeta.is_admin === true ||
+    appMeta.claims_admin === true ||
+    String(appMeta.role ?? '').toLowerCase() === 'admin'
+  ) {
+    return true;
+  }
+
+  const userMeta = user.user_metadata ?? {};
+  if (
+    userMeta.is_admin === true ||
+    String(userMeta.role ?? '').toLowerCase() === 'admin'
+  ) {
+    return true;
+  }
+
+  const envEmails = (process.env.ADMIN_EMAILS || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  if (user.email && envEmails.includes(user.email.trim().toLowerCase())) {
+    return true;
+  }
+
+  return false;
+}
+
+export const requireAdmin = (req: Request, res: Response, next: NextFunction): void => {
+  if (!req.user) {
+    res.status(401).json({ success: false, message: 'Authentication required' });
+    return;
+  }
+
+  if (!isAdminClaims(req.user)) {
+    res.status(403).json({ success: false, message: 'Forbidden: Administrator access required' });
+    return;
+  }
+
   next();
 };

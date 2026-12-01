@@ -1,0 +1,539 @@
+/**
+ * Integration & Unit Tests for Admin Challenges and Admin Clubs Management
+ */
+
+import { Request, Response } from 'express';
+import { requireAdmin, isAdminClaims } from '../src/middleware/auth';
+import * as adminChallengeController from '../src/controllers/adminChallengeController';
+import * as adminClubController from '../src/controllers/adminClubController';
+import * as adminClubService from '../src/services/adminClubService';
+import * as challengeService from '../src/services/challengeService';
+import * as communityService from '../src/services/communityService';
+import { supabase } from '../src/config/database';
+
+const SAMPLE_PNG_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+function createMockRes() {
+  let statusCode = 200;
+  let body: any = null;
+  const res: Partial<Response> = {
+    status: jest.fn().mockImplementation((code: number) => {
+      statusCode = code;
+      return res;
+    }),
+    json: jest.fn().mockImplementation((data: any) => {
+      body = data;
+      return res;
+    }),
+  };
+  return { res: res as Response, getStatus: () => statusCode, getBody: () => body };
+}
+
+describe('Admin Authorization (requireAdmin)', () => {
+  it('allows users with admin app_metadata or user_metadata claims', () => {
+    expect(isAdminClaims({ sub: '1', id: '1', app_metadata: { is_admin: true } })).toBe(true);
+    expect(isAdminClaims({ sub: '2', id: '2', app_metadata: { role: 'admin' } })).toBe(true);
+    expect(isAdminClaims({ sub: '3', id: '3', user_metadata: { is_admin: true } })).toBe(true);
+    expect(isAdminClaims({ sub: '4', id: '4', role: 'service_role' })).toBe(true);
+    expect(isAdminClaims({ sub: '5', id: '5', user_metadata: { role: 'member' } })).toBe(false);
+  });
+
+  it('returns 403 for authenticated non-admin users', () => {
+    const req = { user: { sub: 'u1', id: 'u1', email: 'user@example.com' } } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+    const next = jest.fn();
+
+    requireAdmin(req, res, next);
+    expect(getStatus()).toBe(403);
+    expect(getBody().success).toBe(false);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('calls next() for authorized admin users', () => {
+    const req = {
+      user: { sub: 'a1', id: 'a1', app_metadata: { is_admin: true, role: 'admin' } },
+    } as unknown as Request;
+    const { res } = createMockRes();
+    const next = jest.fn();
+
+    requireAdmin(req, res, next);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('POST /admin/challenges (Updated Admin Dashboard Contract)', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('creates an official global challenge with base64 hero & challengeImage, all 7 rewardIds, and optional coHostClubId', async () => {
+    const coHostUuid = '43bf4206-8d65-4f35-985e-5bb49dfa68c0';
+    const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'clubs') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({
+                data: { id: coHostUuid, status: 'approved' },
+                error: null,
+              }),
+            }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const createSpy = jest.spyOn(challengeService, 'createChallenge').mockResolvedValueOnce({
+      id: 'ch-1',
+      title: 'Global 10K Streak',
+      subtitle: 'Walk 10,000 steps daily',
+      description: 'Daily step challenge across the globe.',
+      rewardText: '₦100K Draw',
+      rewardId: 'amethyst',
+      heroImageBase64: 'https://storage.test/hero.png',
+      challengeImage: 'https://storage.test/card.png',
+      rules: ['Sync daily', 'No manual steps'],
+      startAt: '2026-12-01T00:00:00.000Z',
+      endAt: '2026-12-08T23:59:59.000Z',
+      goalType: 'daily_step',
+      goalValue: 10000,
+      maxParticipants: 500,
+      isOfficial: true,
+      creatorType: 'sabi_sweat',
+      hasPrizeDraw: true,
+      prizeAmount: 100000,
+      prizeCurrency: 'NGN',
+      whoCanJoin: 'everyone',
+      leaderboardVisibility: 'public',
+      participantsCount: 0,
+      joined: false,
+      coHosts: [{ name: 'The Movers', clubId: coHostUuid }],
+    } as any);
+
+    const req = {
+      user: { id: 'admin-1', sub: 'admin-1', app_metadata: { is_admin: true } },
+      body: {
+        title: 'Global 10K Streak',
+        subtitle: 'Walk 10,000 steps daily',
+        description: 'Daily step challenge across the globe.',
+        goalType: 'daily_step',
+        goalValue: 10000,
+        startAt: '2026-12-01T00:00:00.000Z',
+        endAt: '2026-12-08T23:59:59.000Z',
+        rewardText: '₦100K Draw',
+        rewardId: 'amethyst',
+        heroImageBase64: SAMPLE_PNG_DATA_URL,
+        challengeImage: SAMPLE_PNG_DATA_URL,
+        rules: ['Sync daily', 'No manual steps'],
+        coHostClubId: coHostUuid,
+        maxParticipants: 500,
+        whoCanJoin: 'everyone',
+        leaderboardVisibility: 'public',
+        isOfficial: false, // Attempt to tamper — must be overridden server-side to true
+        creatorType: 'club', // Attempt to tamper — must be overridden server-side to sabi_sweat
+        hostName: 'Sabi Sweat',
+        hasPrizeDraw: true,
+        prizeAmount: 100000,
+        prizeCurrency: 'NGN',
+      },
+    } as unknown as Request;
+
+    const { res, getStatus, getBody } = createMockRes();
+    const next = jest.fn();
+
+    await adminChallengeController.createAdminChallenge(req, res, next);
+
+    expect(getStatus()).toBe(201);
+    expect(createSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Global 10K Streak',
+        rewardId: 'amethyst',
+        heroImageBase64: SAMPLE_PNG_DATA_URL,
+        challengeImage: undefined,
+        challengeImageBase64: SAMPLE_PNG_DATA_URL,
+        country: undefined,
+        region: undefined,
+        cityTag: undefined,
+        coHostClubId: coHostUuid,
+        isOfficial: true,
+        creatorType: 'sabi_sweat',
+      }),
+      'admin-1'
+    );
+    expect(getBody().country).toBeNull();
+    expect(getBody().region).toBeNull();
+    expect(getBody().isOfficial).toBe(true);
+    expect(getBody().creatorType).toBe('sabi_sweat');
+    fromSpy.mockRestore();
+  });
+
+  it('rejects titles > 35 chars, > 5 rules, invalid rewardId, invalid prize draw, and unsupported image MIME types', async () => {
+    const cases = [
+      {
+        body: {
+          title: 'This Challenge Title Is Definitely Way Over Thirty Five Chars',
+          startAt: '2026-12-01T00:00:00.000Z',
+          endAt: '2026-12-08T23:59:59.000Z',
+        },
+        expectedMsg: /35 characters/,
+      },
+      {
+        body: {
+          title: 'Valid Title',
+          description: 'a'.repeat(251),
+          startAt: '2026-12-01T00:00:00.000Z',
+          endAt: '2026-12-08T23:59:59.000Z',
+        },
+        expectedMsg: /250 characters/,
+      },
+      {
+        body: {
+          title: 'Valid Title',
+          rewardText: 'r'.repeat(31),
+          startAt: '2026-12-01T00:00:00.000Z',
+          endAt: '2026-12-08T23:59:59.000Z',
+        },
+        expectedMsg: /30 characters/,
+      },
+      {
+        body: {
+          title: 'Valid Title',
+          rewardId: 'diamond_not_real',
+          startAt: '2026-12-01T00:00:00.000Z',
+          endAt: '2026-12-08T23:59:59.000Z',
+        },
+        expectedMsg: /rewardId must be one of/,
+      },
+      {
+        body: {
+          title: 'Valid Title',
+          rules: ['1', '2', '3', '4', '5', '6'],
+          startAt: '2026-12-01T00:00:00.000Z',
+          endAt: '2026-12-08T23:59:59.000Z',
+        },
+        expectedMsg: /maximum of 5 rules/i,
+      },
+      {
+        body: {
+          title: 'Valid Title',
+          hasPrizeDraw: true,
+          prizeAmount: 0,
+          startAt: '2026-12-01T00:00:00.000Z',
+          endAt: '2026-12-08T23:59:59.000Z',
+        },
+        expectedMsg: /prizeAmount must be a positive number/,
+      },
+      {
+        body: {
+          title: 'Valid Title',
+          heroImageBase64: 'data:application/pdf;base64,JVBERi0xLjQ=',
+          startAt: '2026-12-01T00:00:00.000Z',
+          endAt: '2026-12-08T23:59:59.000Z',
+        },
+        expectedMsg: /supported image type/,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const req = {
+        user: { id: 'admin-1', sub: 'admin-1', app_metadata: { is_admin: true } },
+        body: testCase.body,
+      } as unknown as Request;
+      const { res, getStatus, getBody } = createMockRes();
+      const next = jest.fn();
+
+      await adminChallengeController.createAdminChallenge(req, res, next);
+      expect(getStatus()).toBe(400);
+      expect(getBody().message).toMatch(testCase.expectedMsg);
+    }
+  });
+});
+
+describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('GET /admin/clubs validates locationScope and returns paginated data with overall summary', async () => {
+    const spy = jest.spyOn(adminClubService, 'listAdminClubs').mockResolvedValueOnce({
+      data: [
+        {
+          id: 'club-1',
+          clubId: 'sabisweat-lagos',
+          name: 'Sabi Sweat Lagos',
+          tag: 'sabisweat-lagos',
+          description: 'Official club',
+          locationScope: 'multiple',
+          locationText: 'Nigeria, UK',
+          country: null,
+          countryCode: null,
+          regions: [],
+          theme: 'green',
+          isPrivate: false,
+          isOfficial: true,
+          memberCount: 42,
+          profileImageUrl: 'https://cdn.test/p.jpg',
+          coverImageUrl: 'https://cdn.test/c.jpg',
+          createdAt: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      size: 20,
+      summary: { totalClubs: 15, officialClubs: 3, reportedClubs: 2 },
+    });
+
+    const req = { query: { search: 'lagos', page: '1', size: '20' } } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+    const next = jest.fn();
+
+    await adminClubController.listAdminClubs(req, res, next);
+
+    expect(getStatus()).toBe(200);
+    expect(spy).toHaveBeenCalledWith({
+      search: 'lagos',
+      locationScope: undefined,
+      page: 1,
+      size: 20,
+    });
+    expect(getBody().data[0].locationScope).toBe('multiple');
+    expect(getBody().data[0].memberCount).toBe(42);
+    expect(getBody().summary).toEqual({ totalClubs: 15, officialClubs: 3, reportedClubs: 2 });
+  });
+
+  it('GET /admin/clubs rejects invalid locationScope with 400', async () => {
+    const req = { query: { locationScope: 'planet' } } as unknown as Request;
+    const { res, getStatus } = createMockRes();
+    await adminClubController.listAdminClubs(req, res, jest.fn());
+    expect(getStatus()).toBe(400);
+  });
+
+  it('POST /admin/clubs creates an official approved club via communityService.createClub', async () => {
+    const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'clubs') {
+        return {
+          select: jest.fn().mockReturnValue({
+            ilike: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }),
+            }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const createClubSpy = jest.spyOn(communityService, 'createClub').mockResolvedValueOnce({
+      id: 'club-new-1',
+      clubId: 'sabisweat-lagos',
+      name: 'Sabi Sweat Lagos',
+      description: 'Official walking club in Lagos.',
+      tag: 'sabisweat-lagos',
+      locationScope: 'single',
+      locationText: 'Lagos, Nigeria',
+      country: 'Nigeria',
+      countryCode: 'NG',
+      regions: ['Lagos'],
+      countries: null,
+      coverImageUrl: 'https://storage.test/cover.png',
+      profileImageUrl: 'https://storage.test/profile.png',
+      theme: 'green',
+      isOfficial: true,
+      status: 'approved',
+      membersCount: 1,
+      joinStatus: 'joined',
+      isAdmin: true,
+      isPrivate: false,
+      membersCanPost: false,
+      showLeaderboard: true,
+      isInviteOnly: false,
+      requiresApproval: false,
+      createdAt: '2026-12-01T00:00:00.000Z',
+    });
+
+    const req = {
+      user: { id: 'admin-1', sub: 'admin-1', app_metadata: { is_admin: true } },
+      body: {
+        name: 'Sabi Sweat Lagos',
+        clubId: 'sabisweat-lagos',
+        description: 'Official walking club in Lagos.',
+        tag: 'brand',
+        locationScope: 'single',
+        locationText: 'Lagos, Nigeria',
+        country: 'Nigeria',
+        countryCode: 'NG',
+        regions: ['Lagos'],
+        isPrivate: false,
+        isOfficial: true,
+        theme: 'green',
+        profileImageBase64: SAMPLE_PNG_DATA_URL,
+        heroImageBase64: SAMPLE_PNG_DATA_URL,
+      },
+    } as unknown as Request;
+
+    const { res, getStatus, getBody } = createMockRes();
+    await adminClubController.createAdminClub(req, res, jest.fn());
+
+    expect(getStatus()).toBe(201);
+    expect(createClubSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'Sabi Sweat Lagos',
+        clubId: 'sabisweat-lagos',
+        locationScope: 'single',
+        country: 'Nigeria',
+        countryCode: 'NG',
+        isOfficial: true,
+        isPrivate: false,
+        profileImageBase64: SAMPLE_PNG_DATA_URL,
+        heroImageBase64: SAMPLE_PNG_DATA_URL,
+      }),
+      expect.objectContaining({ id: 'admin-1' }),
+      { approveImmediately: true, allowOfficial: true }
+    );
+    expect(getBody().data.isOfficial).toBe(true);
+    expect(getBody().data.coverImageUrl).toBe('https://storage.test/cover.png');
+    expect(getBody().data.profileImageUrl).toBe('https://storage.test/profile.png');
+    fromSpy.mockRestore();
+  });
+
+  it('POST /admin/clubs returns 409 when clubId already exists', async () => {
+    const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'clubs') {
+        return {
+          select: jest.fn().mockReturnValue({
+            ilike: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({
+                data: { id: 'existing-id', tag: 'sabisweat-lagos' },
+                error: null,
+              }),
+            }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const req = {
+      user: { id: 'admin-1', sub: 'admin-1', app_metadata: { is_admin: true } },
+      body: {
+        name: 'Duplicate Club',
+        clubId: 'sabisweat-lagos',
+        description: 'Duplicate handle test',
+        locationScope: 'global',
+        locationText: 'Global',
+      },
+    } as unknown as Request;
+
+    const { res, getStatus, getBody } = createMockRes();
+    await adminClubController.createAdminClub(req, res, jest.fn());
+
+    expect(getStatus()).toBe(409);
+    expect(getBody().message).toMatch(/already exists/i);
+    fromSpy.mockRestore();
+  });
+
+  it('GET /admin/clubs/reports retrieves mobile-submitted reports with club and safe reporter info', async () => {
+    const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'club_reports') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              order: jest.fn().mockReturnValue({
+                range: jest.fn().mockResolvedValue({
+                  data: [
+                    {
+                      id: 'rep-1',
+                      club_id: 'club-1',
+                      reporter_id: 'user-1',
+                      reason: 'spam_scams_promotions',
+                      reported_sections: ['club_name', 'club_description'],
+                      details: 'Unauthorized spam links',
+                      status: 'pending',
+                      created_at: '2026-12-01T08:00:00.000Z',
+                    },
+                  ],
+                  count: 1,
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'clubs') {
+        return {
+          select: jest.fn().mockReturnValue({
+            in: jest.fn().mockResolvedValue({
+              data: [
+                {
+                  id: 'club-1',
+                  name: 'Spammy Club',
+                  tag: 'spammy_club',
+                  profile_image_url: 'https://cdn.test/club.jpg',
+                  cover_image_url: null,
+                },
+              ],
+              error: null,
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'profiles') {
+        return {
+          select: jest.fn().mockReturnValue({
+            in: jest.fn().mockResolvedValue({
+              data: [
+                {
+                  id: 'user-1',
+                  first_name: 'Ada',
+                  last_name: 'Okafor',
+                  username: 'ada_moves',
+                  email: 'ada@example.com',
+                },
+              ],
+              error: null,
+            }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const req = { query: { status: 'pending', page: '1', size: '20' } } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+    await adminClubController.listAdminClubReports(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    const body = getBody();
+    expect(body.total).toBe(1);
+    expect(body.page).toBe(1);
+    expect(body.size).toBe(20);
+    expect(body.data[0]).toEqual({
+      id: 'rep-1',
+      clubId: 'club-1',
+      clubName: 'Spammy Club',
+      clubTag: 'spammy_club',
+      clubImageUrl: 'https://cdn.test/club.jpg',
+      reason: 'spam_scams_promotions',
+      reportedSections: ['club_name', 'club_description'],
+      details: 'Unauthorized spam links',
+      status: 'pending',
+      createdAt: '2026-12-01T08:00:00.000Z',
+      reportedBy: {
+        id: 'user-1',
+        displayName: 'Ada Okafor',
+        username: 'ada_moves',
+        email: 'ada@example.com',
+      },
+    });
+    fromSpy.mockRestore();
+  });
+
+  it('GET /admin/clubs/reports rejects invalid status filter with 400', async () => {
+    const req = { query: { status: 'archived' } } as unknown as Request;
+    const { res, getStatus } = createMockRes();
+    await adminClubController.listAdminClubReports(req, res, jest.fn());
+    expect(getStatus()).toBe(400);
+  });
+});

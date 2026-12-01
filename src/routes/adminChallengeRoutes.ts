@@ -10,7 +10,7 @@
  */
 
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, requireAdmin } from '../middleware/auth';
 import {
   createAdminChallenge,
   getAdminChallengeOverview,
@@ -20,6 +20,8 @@ import {
 } from '../controllers/adminChallengeController';
 
 const router = Router();
+
+router.use(requireAuth, requireAdmin);
 
 /**
  * @openapi
