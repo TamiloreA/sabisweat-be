@@ -23,6 +23,7 @@ import adminPushRoutes from './routes/adminPushRoutes';
 import adminChallengeRoutes from './routes/adminChallengeRoutes';
 import adminClubRoutes from './routes/adminClubRoutes';
 import adminTriviaRoutes from './routes/adminTriviaRoutes';
+import adminAnalyticsRoutes from './routes/adminAnalyticsRoutes';
 import searchRoutes from './routes/searchRoutes';
 import supportRoutes from './routes/supportRoutes';
 import userRoutes from './routes/userRoutes';
@@ -156,6 +157,11 @@ app.use('/api/v1/admin/clubs', adminClubRoutes);
 app.use('/admin/trivia', adminTriviaRoutes);
 app.use('/v1/admin/trivia', adminTriviaRoutes);
 app.use('/api/v1/admin/trivia', adminTriviaRoutes);
+
+// Admin Analytics — mounted at /admin/debug/analytics, /v1, and /api/v1
+app.use('/admin/debug/analytics', adminAnalyticsRoutes);
+app.use('/v1/admin/debug/analytics', adminAnalyticsRoutes);
+app.use('/api/v1/admin/debug/analytics', adminAnalyticsRoutes);
 
 // Public read-only endpoints (Open Graph / deep-link previews)
 app.use('/api/v1/public', publicRoutes);
