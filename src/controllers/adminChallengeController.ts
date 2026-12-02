@@ -483,7 +483,13 @@ export const getAdminChallengeOverview = async (req: Request, res: Response, nex
       region: c.region || '',
       maxParticipants: c.max_participants ?? null,
       hostName: c.host_name || 'Sabi Sweat',
-      hostLogoUrl: c.host_logo_url || null,
+      hostLogoUrl:
+        challengeService.resolveChallengeHostLogoUrl({
+          hostLogoUrl: c.host_logo_url,
+          hostClubId: c.host_club_id,
+          isOfficial: c.is_official,
+          creatorType: c.creator_type,
+        }) || null,
       hostClubId: c.host_club_id || null,
       coHostClubId: c.co_host_club_id || null,
       isOfficial: Boolean(c.is_official),
@@ -522,7 +528,16 @@ export const getAdminChallengeById = async (req: Request, res: Response, next: N
       return;
     }
 
-    res.status(200).json(challenge);
+    res.status(200).json({
+      ...challenge,
+      host_logo_url:
+        challengeService.resolveChallengeHostLogoUrl({
+          hostLogoUrl: challenge.host_logo_url,
+          hostClubId: challenge.host_club_id,
+          isOfficial: challenge.is_official,
+          creatorType: challenge.creator_type,
+        }) || null,
+    });
   } catch (error) {
     next(error);
   }

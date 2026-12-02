@@ -20,6 +20,7 @@ import type {
   SearchResourceType,
 } from '../models/searchModel';
 import { getPublishedFAQs } from './supportService';
+import { resolveChallengeHostLogoUrl } from './challengeService';
 import type { FAQItem } from '../models/supportModel';
 
 const CHALLENGES_TABLE = 'challenges';
@@ -93,6 +94,7 @@ async function fetchChallengesAndClubsCatalog(): Promise<{
       ...baseChallengeColumns,
       'co_host_club_id',
       'is_official',
+      'creator_type',
     ];
 
     const runChallengeQuery = async (cols: string[]) =>
@@ -1242,7 +1244,13 @@ export async function search(params: SearchQueryParams): Promise<SearchResponse>
             hostClub || c.host_name || c.host_club_id
               ? {
                   name: hostClub?.name || c.host_name || '',
-                  logoUrl: hostClub?.profile_image_url ?? c.host_logo_url ?? undefined,
+                  logoUrl: resolveChallengeHostLogoUrl({
+                    clubLogoUrl: hostClub?.profile_image_url,
+                    hostLogoUrl: c.host_logo_url,
+                    hostClubId: hostClub?.id ?? c.host_club_id,
+                    isOfficial: c.is_official,
+                    creatorType: c.creator_type,
+                  }),
                   clubId: hostClub?.id ?? c.host_club_id ?? undefined,
                   theme: hostClub?.theme || (c.is_official ? 'green' : undefined),
                 }

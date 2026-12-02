@@ -33,6 +33,40 @@ const PROFILES_TABLE = 'profiles';
 const CLUBS_TABLE = 'clubs';
 const CLUB_MEMBERS_TABLE = 'club_members';
 const IMAGES_BUCKET = 'community-images';
+const OFFICIAL_SABI_SWEAT_LOGO_PATH = 'brand/sabi-sweat-logo.png';
+
+export function getOfficialSabiSweatLogoUrl(): string | undefined {
+  const configured = process.env.SABI_SWEAT_LOGO_URL?.trim();
+  if (configured) return configured;
+
+  const supabaseUrl = process.env.SUPABASE_URL?.trim().replace(/\/+$/, '');
+  if (supabaseUrl) {
+    return `${supabaseUrl}/storage/v1/object/public/${IMAGES_BUCKET}/${OFFICIAL_SABI_SWEAT_LOGO_PATH}`;
+  }
+
+  return undefined;
+}
+
+export function resolveChallengeHostLogoUrl(params: {
+  clubLogoUrl?: string | null;
+  hostLogoUrl?: string | null;
+  hostClubId?: string | null;
+  isOfficial?: boolean | null;
+  creatorType?: string | null;
+}): string | undefined {
+  const explicitLogo = params.clubLogoUrl?.trim() || params.hostLogoUrl?.trim();
+  if (explicitLogo) return explicitLogo;
+
+  const isOfficialSabiSweat =
+    !params.hostClubId &&
+    (Boolean(params.isOfficial) || params.creatorType === 'sabi_sweat');
+
+  if (isOfficialSabiSweat) {
+    return getOfficialSabiSweatLogoUrl();
+  }
+
+  return undefined;
+}
 
 const DATA_URL_PREFIX = /^data:(image\/[\w+.-]+);base64,/;
 
@@ -416,14 +450,20 @@ function mapChallengeRow(
   const canClaim = eligible && !participantInfo?.claimedAt;
 
   const hostName = clubInfo?.name ?? row.host_name ?? (row.is_official ? 'Sabi Sweat' : undefined);
-  const hostLogoUrl = clubInfo?.profile_image_url ?? row.host_logo_url;
   const hostClubId = clubInfo?.id ?? row.host_club_id;
+  const hostLogoUrl = resolveChallengeHostLogoUrl({
+    clubLogoUrl: clubInfo?.profile_image_url,
+    hostLogoUrl: row.host_logo_url,
+    hostClubId,
+    isOfficial: row.is_official,
+    creatorType: row.creator_type,
+  });
   const hostTheme = clubInfo?.theme || (row.is_official ? 'green' : undefined);
 
   const host: ChallengeHost | undefined = (hostName || hostClubId)
     ? {
         name: hostName ?? '',
-        logoUrl: hostLogoUrl ?? undefined,
+        logoUrl: hostLogoUrl,
         clubId: hostClubId ?? undefined,
         theme: hostTheme,
       }
@@ -1412,6 +1452,14 @@ export async function createChallenge(
     const userProfile = profileMap.get(userId);
     hostName = [userProfile?.first_name, userProfile?.last_name].filter(Boolean).join(' ') || userProfile?.username || 'Sabi Sweat';
   }
+
+  hostLogoUrl = resolveChallengeHostLogoUrl({
+    clubLogoUrl: clubInfo?.profile_image_url,
+    hostLogoUrl,
+    hostClubId,
+    isOfficial: input.isOfficial,
+    creatorType: input.creatorType,
+  });
 
   // Validate co-host club if provided (must exist and be approved)
   if (input.coHostClubId) {

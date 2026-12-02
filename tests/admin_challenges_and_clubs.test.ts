@@ -738,3 +738,52 @@ describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
     expect(getStatus()).toBe(400);
   });
 });
+
+describe('Official Sabi Sweat challenge host logo resolution', () => {
+  it('defaults to the official Sabi Sweat logo URL for admin/official challenges with no club or custom logo', () => {
+    const resolved = challengeService.resolveChallengeHostLogoUrl({
+      clubLogoUrl: null,
+      hostLogoUrl: null,
+      hostClubId: null,
+      isOfficial: true,
+      creatorType: 'sabi_sweat',
+    });
+
+    expect(resolved).toBe(challengeService.getOfficialSabiSweatLogoUrl());
+    expect(resolved).toContain('/storage/v1/object/public/community-images/brand/sabi-sweat-logo.png');
+  });
+
+  it('preserves explicit hostLogoUrl or clubLogoUrl when present', () => {
+    expect(
+      challengeService.resolveChallengeHostLogoUrl({
+        clubLogoUrl: 'https://cdn.test/club-logo.png',
+        hostLogoUrl: null,
+        hostClubId: 'club-123',
+        isOfficial: false,
+        creatorType: 'club',
+      })
+    ).toBe('https://cdn.test/club-logo.png');
+
+    expect(
+      challengeService.resolveChallengeHostLogoUrl({
+        clubLogoUrl: null,
+        hostLogoUrl: 'https://cdn.test/custom-host.png',
+        hostClubId: null,
+        isOfficial: true,
+        creatorType: 'sabi_sweat',
+      })
+    ).toBe('https://cdn.test/custom-host.png');
+  });
+
+  it('returns undefined for club-hosted challenges without a club logo so initials still work', () => {
+    expect(
+      challengeService.resolveChallengeHostLogoUrl({
+        clubLogoUrl: null,
+        hostLogoUrl: null,
+        hostClubId: 'club-123',
+        isOfficial: false,
+        creatorType: 'club',
+      })
+    ).toBeUndefined();
+  });
+});
