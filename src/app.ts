@@ -24,6 +24,7 @@ import adminChallengeRoutes from './routes/adminChallengeRoutes';
 import adminClubRoutes from './routes/adminClubRoutes';
 import adminTriviaRoutes from './routes/adminTriviaRoutes';
 import adminAnalyticsRoutes from './routes/adminAnalyticsRoutes';
+import adminUserRoutes from './routes/adminUserRoutes';
 import searchRoutes from './routes/searchRoutes';
 import supportRoutes from './routes/supportRoutes';
 import userRoutes from './routes/userRoutes';
@@ -162,6 +163,14 @@ app.use('/api/v1/admin/trivia', adminTriviaRoutes);
 app.use('/admin/debug/analytics', adminAnalyticsRoutes);
 app.use('/v1/admin/debug/analytics', adminAnalyticsRoutes);
 app.use('/api/v1/admin/debug/analytics', adminAnalyticsRoutes);
+
+// Admin Users — mounted at /admin/debug/users (and /admin/users alias), /v1, and /api/v1
+app.use('/admin/debug/users', adminUserRoutes);
+app.use('/v1/admin/debug/users', adminUserRoutes);
+app.use('/api/v1/admin/debug/users', adminUserRoutes);
+app.use('/admin/users', adminUserRoutes);
+app.use('/v1/admin/users', adminUserRoutes);
+app.use('/api/v1/admin/users', adminUserRoutes);
 
 // Public read-only endpoints (Open Graph / deep-link previews)
 app.use('/api/v1/public', publicRoutes);
