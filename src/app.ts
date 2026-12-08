@@ -13,6 +13,7 @@ import pushRoutes from './routes/pushRoutes';
 import communityRoutes from './routes/communityRoutes';
 import newsRoutes from './routes/newsRoutes';
 import triviaRoutes from './routes/triviaRoutes';
+import triviaStudioRoutes from './routes/triviaStudioRoutes';
 import streaksRoutes from './routes/streaksRoutes';
 import challengeRoutes from './routes/challengeRoutes';
 import versionRoutes from './routes/versionRoutes';
@@ -88,6 +89,10 @@ app.use('/api/v1/community', communityRoutes);
 // News — also at root to match the mobile app's existing paths
 app.use('/news', newsRoutes);
 app.use('/api/v1/news', newsRoutes);
+
+// Standalone Trivia Studio (passcode-protected, no login required) — MUST be mounted before /trivia
+app.use('/trivia/studio', triviaStudioRoutes);
+app.use('/api/v1/trivia/studio', triviaStudioRoutes);
 
 // Weekly Trivia (News tab) — mounted at root and /api/v1
 app.use('/trivia', triviaRoutes);

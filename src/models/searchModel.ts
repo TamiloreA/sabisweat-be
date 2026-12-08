@@ -83,6 +83,8 @@ export interface SearchPostItem {
     displayName?: string;
     photoUrl?: string;
     avatarId?: string;
+    isOfficial?: boolean;
+    officialDisplayName?: string;
   };
   clubId?: string | null;
   createdAt: string;

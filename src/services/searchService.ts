@@ -7,6 +7,7 @@
  */
 
 import { supabase } from '../config/database';
+import { resolveOfficialAuthorMeta } from '../utils/officialAuthors';
 import type {
   SearchQueryParams,
   SearchResponse,
@@ -173,6 +174,7 @@ interface SearchPostProfile {
   photo_url?: string | null;
   photo_base64?: string | null;
   avatar_id?: string | null;
+  email?: string | null;
 }
 
 let postsCatalogCache: {
@@ -235,7 +237,7 @@ async function fetchPostsAndAuthorsCatalog(): Promise<{
     if (authorIds.length > 0) {
       const profileQuery: any = supabase
         .from(PROFILES_TABLE)
-        .select('id, username, first_name, last_name, photo_url, photo_base64, avatar_id');
+        .select('id, username, first_name, last_name, photo_url, photo_base64, avatar_id, email');
       if (typeof profileQuery.in === 'function') {
         const { data: profiles } = await profileQuery.in('id', authorIds);
         for (const p of profiles || []) {
@@ -1523,6 +1525,8 @@ export async function search(params: SearchQueryParams): Promise<SearchResponse>
           const { storedTags } = extractPostTagValues(post);
           const pollOptions = pollOptionsByPost.get(post.id);
 
+          const official = resolveOfficialAuthorMeta(authorProfile?.email);
+
           return {
             id: post.id,
             type: 'post',
@@ -1543,6 +1547,12 @@ export async function search(params: SearchQueryParams): Promise<SearchResponse>
               displayName,
               photoUrl: authorProfile?.photo_url || authorProfile?.photo_base64 || undefined,
               avatarId: authorProfile?.avatar_id ?? undefined,
+              ...(official.isOfficial
+                ? {
+                    isOfficial: true,
+                    officialDisplayName: official.officialDisplayName,
+                  }
+                : {}),
             },
             clubId: post.club_id ?? null,
             createdAt: post.created_at,

@@ -39,6 +39,7 @@ import {
 import { getGeoPriority } from '../utils/geoHierarchy';
 import { uploadBase64Image } from '../utils/imageUpload';
 import { resolveAvatarIdToUrl, SUPABASE_MEDIA_URL } from '../utils/avatarResolver';
+import { resolveOfficialAuthorMeta } from '../utils/officialAuthors';
 
 const POSTS_TABLE = 'posts';
 const LIKES_TABLE = 'community_likes';
@@ -66,6 +67,7 @@ interface ProfileRow {
   photo_url: string | null;
   photo_base64: string | null;
   avatar_id: string | null;
+  email?: string | null;
 }
 
 /**
@@ -80,7 +82,7 @@ async function fetchProfilesMap(ids: string[]): Promise<Map<string, ProfileRow>>
 
   const { data, error } = await supabase
     .from(PROFILES_TABLE)
-    .select('id, username, first_name, last_name, photo_url, photo_base64, avatar_id')
+    .select('id, username, first_name, last_name, photo_url, photo_base64, avatar_id, email')
     .in('id', uniqueIds);
 
   if (error) throw error;
@@ -90,12 +92,19 @@ async function fetchProfilesMap(ids: string[]): Promise<Map<string, ProfileRow>>
 function mapAuthor(profile: ProfileRow | undefined, fallbackId: string) {
   if (!profile) return { id: fallbackId };
   const displayName = [profile.first_name, profile.last_name].filter(Boolean).join(' ') || undefined;
+  const official = resolveOfficialAuthorMeta(profile.email);
   return {
     id: profile.id,
     username: profile.username ?? undefined,
     displayName,
     photoUrl: profile.photo_url || profile.photo_base64 || undefined,
     avatarId: profile.avatar_id ?? undefined,
+    ...(official.isOfficial
+      ? {
+          isOfficial: true,
+          officialDisplayName: official.officialDisplayName,
+        }
+      : {}),
   };
 }
 

@@ -4,6 +4,8 @@ export interface PostAuthor {
   displayName?: string | null;
   photoUrl?: string | null;
   avatarId?: string | null;
+  isOfficial?: boolean;
+  officialDisplayName?: string;
 }
 
 export interface PostCounts {
