@@ -2,6 +2,7 @@ import {
   computeStandardCompetitionRanks,
   isRoundClosed,
   normalizeQuestionOptions,
+  resolveProfileDisplayName,
   getTriviaResults,
   submitTriviaAnswers,
   createAdminTriviaRound,
@@ -45,6 +46,28 @@ describe('Weekly Trivia pure helpers', () => {
       { id: 'B', label: 'B', text: 'Sitting at your desk' },
       { id: 'C', label: 'C', text: 'Watching TV' },
     ]);
+  });
+
+  it('prefers username over full name on Trivia leaderboard entries', () => {
+    expect(
+      resolveProfileDisplayName({
+        username: 'themo',
+        first_name: 'Moses',
+        last_name: 'Oyemade',
+      })
+    ).toBe('themo');
+
+    expect(
+      resolveProfileDisplayName({
+        username: '   ',
+        first_name: 'Moses',
+        last_name: 'Oyemade',
+      })
+    ).toBe('Moses Oyemade');
+
+    expect(resolveProfileDisplayName({ username: null, first_name: null, last_name: null })).toBe(
+      'Mover'
+    );
   });
 });
 

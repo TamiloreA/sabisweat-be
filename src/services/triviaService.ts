@@ -136,11 +136,12 @@ function isMissingTableError(error: any): boolean {
   return error?.code === 'PGRST205' || error?.code === '42P01';
 }
 
-function resolveProfileDisplayName(profile: any): string {
+export function resolveProfileDisplayName(profile: any): string {
   if (!profile) return 'Mover';
+  const username = typeof profile.username === 'string' ? profile.username.trim() : '';
+  if (username) return username;
   const fullName = [profile.first_name, profile.last_name].filter(Boolean).join(' ').trim();
   if (fullName) return fullName;
-  if (profile.username) return profile.username;
   return 'Mover';
 }
 
