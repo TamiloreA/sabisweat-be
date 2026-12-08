@@ -6,6 +6,7 @@
  * - POST /admin/clubs
  * - GET /admin/clubs/reports
  * - GET /admin/clubs/:id
+ * - GET /admin/clubs/:id/members
  * - PATCH /admin/clubs/:id/status
  * - PATCH /admin/clubs/:id/featured
  */
@@ -17,6 +18,7 @@ import {
   createAdminClub,
   listAdminClubReports,
   getAdminClubById,
+  listAdminClubMembers,
   updateAdminClubStatus,
   updateAdminClubFeatured,
 } from '../controllers/adminClubController';
@@ -219,6 +221,36 @@ router.get('/reports', listAdminClubReports);
  *       404:
  *         description: Club not found
  */
+/**
+ * @openapi
+ * /admin/clubs/{id}/members:
+ *   get:
+ *     summary: List members of a club (Admin)
+ *     description: >
+ *       Returns club members ordered with admins first and newest joins first.
+ *       Excludes email/phone PII in accordance with Sabi Team personalDataAccess rules.
+ *     tags: [Admin Clubs]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Club UUID (or handle)
+ *     responses:
+ *       200:
+ *         description: Club members list
+ *       401:
+ *         description: Missing or invalid bearer token
+ *       403:
+ *         description: Administrator access required
+ *       404:
+ *         description: Club not found
+ */
+router.get('/:id/members', listAdminClubMembers);
+
 router.get('/:id', getAdminClubById);
 
 /**

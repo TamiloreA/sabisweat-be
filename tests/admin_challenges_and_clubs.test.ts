@@ -1126,4 +1126,79 @@ describe('Featured Challenges & Featured Clubs (2.5)', () => {
     await adminClubController.listAdminClubs(req, res, jest.fn());
     expect(getStatus()).toBe(400);
   });
+
+  it('GET /admin/clubs/:id/members returns members without email/phone PII ordered admins first', async () => {
+    const clubUuid = '33333333-3333-4333-8333-333333333333';
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'clubs') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({ data: { id: clubUuid }, error: null }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'club_members') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              order: jest.fn().mockResolvedValue({
+                data: [
+                  { user_id: 'u-member', role: 'member', joined_at: '2026-11-20T10:15:00.000Z' },
+                  { user_id: 'u-admin', role: 'admin', joined_at: '2026-11-01T08:00:00.000Z' },
+                ],
+                error: null,
+              }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'profiles') {
+        return {
+          select: jest.fn().mockReturnValue({
+            in: jest.fn().mockResolvedValue({
+              data: [
+                { id: 'u-member', first_name: 'John', last_name: 'Smith', username: 'johnsmith', city: 'Lagos', region: 'Lagos' },
+                { id: 'u-admin', first_name: 'Ada', last_name: 'Okafor', username: 'ada_moves', city: null, region: 'Abuja' },
+              ],
+              error: null,
+            }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const req = { params: { id: clubUuid } } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+
+    await adminClubController.listAdminClubMembers(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(getBody()).toEqual({
+      success: true,
+      total: 2,
+      data: [
+        {
+          userId: 'u-admin',
+          displayName: 'Ada Okafor',
+          username: 'ada_moves',
+          role: 'admin',
+          city: 'Abuja',
+          joinedAt: '2026-11-01T08:00:00.000Z',
+        },
+        {
+          userId: 'u-member',
+          displayName: 'John Smith',
+          username: 'johnsmith',
+          role: 'member',
+          city: 'Lagos',
+          joinedAt: '2026-11-20T10:15:00.000Z',
+        },
+      ],
+    });
+    expect(getBody().data[0].email).toBeUndefined();
+    expect(getBody().data[0].phone).toBeUndefined();
+  });
 });

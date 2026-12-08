@@ -1099,7 +1099,11 @@ export async function createAdminTriviaRound(
   };
 }
 
-export async function listAdminTriviaRounds(filters?: { status?: string; month?: string }) {
+export async function listAdminTriviaRounds(filters?: {
+  status?: string;
+  month?: string;
+  category?: string;
+}) {
   let query = supabase
     .from(ROUNDS_TABLE)
     .select('*')
@@ -1129,17 +1133,255 @@ export async function listAdminTriviaRounds(filters?: { status?: string; month?:
   const roundIds = rounds.map((r: any) => r.id);
   const [qRes, subRes] = await Promise.all([
     supabase.from(QUESTIONS_TABLE).select('*').in('round_id', roundIds).order('sort_order', { ascending: true }),
-    supabase.from(SUBMISSIONS_TABLE).select('round_id, status').in('round_id', roundIds),
+    supabase.from(SUBMISSIONS_TABLE).select('round_id, status, score').in('round_id', roundIds),
   ]);
 
   if (qRes.error) throw qRes.error;
   if (subRes.error) throw subRes.error;
 
-  return rounds.map((r: any) => ({
-    ...r,
-    questions: (qRes.data ?? []).filter((q: any) => q.round_id === r.id),
-    participantCount: (subRes.data ?? []).filter((s: any) => s.round_id === r.id && s.status === 'submitted').length,
-  }));
+  const normalizedCategory =
+    filters?.category && filters.category.trim() && filters.category.trim().toLowerCase() !== 'all'
+      ? filters.category.trim().toUpperCase()
+      : null;
+
+  const allQuestions = qRes.data ?? [];
+  const allSubmissions = subRes.data ?? [];
+
+  const enriched = rounds.map((r: any) => {
+    const roundQuestions = allQuestions.filter((q: any) => q.round_id === r.id);
+    const roundSubs = allSubmissions.filter((s: any) => s.round_id === r.id);
+    const submitted = roundSubs.filter((s: any) => s.status === 'submitted');
+    const draftCount = roundSubs.filter((s: any) => s.status === 'draft').length;
+    const averageScore =
+      submitted.length > 0
+        ? Number(
+            (
+              submitted.reduce(
+                (acc: number, s: any) => acc + (typeof s.score === 'number' ? s.score : 0),
+                0
+              ) / submitted.length
+            ).toFixed(2)
+          )
+        : 0;
+
+    return {
+      ...r,
+      questions: roundQuestions,
+      participantCount: submitted.length,
+      draftCount,
+      averageScore,
+    };
+  });
+
+  if (normalizedCategory) {
+    return enriched.filter((round: any) =>
+      round.questions.some(
+        (q: any) => String(q.category || 'MOVEMENT').trim().toUpperCase() === normalizedCategory
+      )
+    );
+  }
+
+  return enriched;
+}
+
+export interface AdminTriviaQuestionHistoryItem {
+  id: string;
+  round_id: string;
+  sort_order: number;
+  category: string;
+  prompt: string;
+  options: TriviaOption[];
+  correct_option_id: string;
+  explanation: string;
+  round_title: string;
+  week_label: string;
+  week_number: number | null;
+  round_status: string;
+  starts_at: string;
+}
+
+export async function listAdminTriviaQuestions(filters?: {
+  category?: string;
+  search?: string;
+  status?: string;
+}): Promise<{ total: number; data: AdminTriviaQuestionHistoryItem[] }> {
+  let roundsQuery = supabase
+    .from(ROUNDS_TABLE)
+    .select('id, title, week_label, week_number, status, starts_at')
+    .order('starts_at', { ascending: false });
+
+  if (filters?.status && filters.status !== 'all') {
+    if (!VALID_TRIVIA_STATUSES.has(filters.status)) {
+      throw {
+        status: 400,
+        message: "status filter must be one of 'all', 'draft', 'published', 'closed', or 'archived'",
+      };
+    }
+    roundsQuery = roundsQuery.eq('status', filters.status);
+  }
+
+  const { data: rounds, error: roundsErr } = await roundsQuery;
+  if (roundsErr) {
+    if (isMissingTableError(roundsErr)) return { total: 0, data: [] };
+    throw roundsErr;
+  }
+
+  if (!rounds || rounds.length === 0) {
+    return { total: 0, data: [] };
+  }
+
+  const roundMap = new Map<string, any>(rounds.map((r: any) => [r.id, r]));
+  const roundIds = rounds.map((r: any) => r.id);
+
+  const { data: questions, error: qErr } = await supabase
+    .from(QUESTIONS_TABLE)
+    .select('*')
+    .in('round_id', roundIds)
+    .order('sort_order', { ascending: true });
+
+  if (qErr) throw qErr;
+
+  const normalizedCategory =
+    filters?.category && filters.category.trim() && filters.category.trim().toLowerCase() !== 'all'
+      ? filters.category.trim().toUpperCase()
+      : null;
+  const searchLower =
+    filters?.search && filters.search.trim() ? filters.search.trim().toLowerCase() : null;
+
+  let items: AdminTriviaQuestionHistoryItem[] = (questions ?? [])
+    .map((q: any) => {
+      const parentRound = roundMap.get(q.round_id);
+      if (!parentRound) return null;
+      const category = String(q.category || 'MOVEMENT').trim().toUpperCase() || 'MOVEMENT';
+      return {
+        id: q.id,
+        round_id: q.round_id,
+        sort_order: typeof q.sort_order === 'number' ? q.sort_order : 0,
+        category,
+        prompt: q.prompt || '',
+        options: normalizeQuestionOptions(q.options),
+        correct_option_id: q.correct_option_id || '',
+        explanation: q.explanation || '',
+        round_title: parentRound.title || '',
+        week_label: formatMonthlyWeekLabel(parentRound.starts_at, parentRound.week_label),
+        week_number:
+          resolveMonthlyWeekNumber(parentRound.starts_at) ?? parentRound.week_number ?? null,
+        round_status: parentRound.status || 'draft',
+        starts_at: parentRound.starts_at,
+      };
+    })
+    .filter((item): item is AdminTriviaQuestionHistoryItem => item !== null);
+
+  if (normalizedCategory) {
+    items = items.filter((item) => item.category === normalizedCategory);
+  }
+
+  if (searchLower) {
+    items = items.filter(
+      (item) =>
+        item.prompt.toLowerCase().includes(searchLower) ||
+        item.explanation.toLowerCase().includes(searchLower)
+    );
+  }
+
+  // Sort by starts_at DESC, sort_order ASC
+  items.sort((a, b) => {
+    const aMs = a.starts_at ? new Date(a.starts_at).getTime() : 0;
+    const bMs = b.starts_at ? new Date(b.starts_at).getTime() : 0;
+    if (bMs !== aMs) return bMs - aMs;
+    return a.sort_order - b.sort_order;
+  });
+
+  return {
+    total: items.length,
+    data: items,
+  };
+}
+
+export interface AdminTriviaParticipantItem {
+  userId: string;
+  displayName: string;
+  username: string | null;
+  score: number;
+  totalQuestions: number;
+  points: number;
+  status: string;
+  submittedAt: string | null;
+}
+
+export async function listAdminTriviaRoundParticipants(
+  roundId: string
+): Promise<{ total: number; data: AdminTriviaParticipantItem[] } | null> {
+  const { data: round, error: roundErr } = await supabase
+    .from(ROUNDS_TABLE)
+    .select('id')
+    .eq('id', roundId)
+    .maybeSingle();
+
+  if (roundErr) throw roundErr;
+  if (!round) return null;
+
+  const [qCountRes, subsRes] = await Promise.all([
+    supabase
+      .from(QUESTIONS_TABLE)
+      .select('*', { count: 'exact', head: true })
+      .eq('round_id', roundId),
+    supabase
+      .from(SUBMISSIONS_TABLE)
+      .select('user_id, score, points_earned, status, submitted_at')
+      .eq('round_id', roundId)
+      .eq('status', 'submitted'),
+  ]);
+
+  if (qCountRes.error) throw qCountRes.error;
+  if (subsRes.error) throw subsRes.error;
+
+  const totalQuestions = qCountRes.count ?? 0;
+  const subs = subsRes.data ?? [];
+
+  if (subs.length === 0) {
+    return { total: 0, data: [] };
+  }
+
+  const profilesMap = await fetchProfilesMap(subs.map((s: any) => s.user_id));
+
+  const sorted = [...subs].sort((a: any, b: any) => {
+    const pointsDiff = (b.points_earned ?? 0) - (a.points_earned ?? 0);
+    if (pointsDiff !== 0) return pointsDiff;
+    const scoreDiff = (b.score ?? 0) - (a.score ?? 0);
+    if (scoreDiff !== 0) return scoreDiff;
+    const aTime = a.submitted_at ? new Date(a.submitted_at).getTime() : Number.MAX_SAFE_INTEGER;
+    const bTime = b.submitted_at ? new Date(b.submitted_at).getTime() : Number.MAX_SAFE_INTEGER;
+    return aTime - bTime;
+  });
+
+  const data: AdminTriviaParticipantItem[] = sorted.map((s: any) => {
+    const profile = profilesMap.get(s.user_id);
+    const fullName = [profile?.first_name, profile?.last_name]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join(' ')
+      .trim();
+    const username =
+      typeof profile?.username === 'string' && profile.username.trim()
+        ? profile.username.trim()
+        : null;
+
+    return {
+      userId: s.user_id,
+      displayName: fullName || username || 'Mover',
+      username,
+      score: typeof s.score === 'number' ? s.score : 0,
+      totalQuestions,
+      points: typeof s.points_earned === 'number' ? s.points_earned : 0,
+      status: s.status || 'submitted',
+      submittedAt: s.submitted_at ?? null,
+    };
+  });
+
+  return {
+    total: data.length,
+    data,
+  };
 }
 
 export async function getAdminTriviaRoundById(roundId: string) {

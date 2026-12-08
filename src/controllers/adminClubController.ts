@@ -114,6 +114,30 @@ export const getAdminClubById = async (req: Request, res: Response, next: NextFu
   }
 };
 
+export const listAdminClubMembers = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = parseOptionalString(req.params.id);
+    if (!id) {
+      res.status(400).json({ success: false, message: 'Club id is required' });
+      return;
+    }
+
+    const result = await adminClubService.listAdminClubMembers(id);
+    if (!result) {
+      res.status(404).json({ success: false, message: 'Club not found' });
+      return;
+    }
+
+    res.status(200).json({ success: true, total: result.total, data: result.data });
+  } catch (error: any) {
+    if (error?.status) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+};
+
 export const updateAdminClubStatus = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const id = parseOptionalString(req.params.id);

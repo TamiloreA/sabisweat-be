@@ -182,13 +182,16 @@ describe('Admin Analytics Dashboard endpoints', () => {
       region: 'Lagos',
       steps: 19000,
       streak: 5,
+      isNew: true,
     });
+    expect(typeof u1.createdAt).toBe('string');
 
     const u2 = body.table.data.find((u: any) => u.userId === 'u-2');
     expect(u2).toMatchObject({
       region: 'London',
       steps: 33000,
       streak: 2,
+      isNew: false,
     });
 
     const u3 = body.table.data.find((u: any) => u.userId === 'u-3');
@@ -198,7 +201,25 @@ describe('Admin Analytics Dashboard endpoints', () => {
       region: 'Other',
       steps: 0,
       streak: 0,
+      isNew: false,
     });
+  });
+
+  it('GET /admin/debug/analytics/overview supports filter=new / isNew=true', async () => {
+    mockSupabaseAnalyticsData();
+
+    const req = { query: { filter: 'new' } } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+    const next = jest.fn();
+
+    await adminAnalyticsController.getAnalyticsOverview(req, res, next);
+
+    expect(getStatus()).toBe(200);
+    const body = getBody();
+    expect(body.table.total).toBe(1);
+    expect(body.table.data).toHaveLength(1);
+    expect(body.table.data[0].userId).toBe('u-1');
+    expect(body.table.data[0].isNew).toBe(true);
   });
 
   it('GET /admin/debug/analytics/overview supports region filter and pagination', async () => {

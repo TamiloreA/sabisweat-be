@@ -28,12 +28,15 @@ export const getAnalyticsOverview = async (
     const size =
       Number.isFinite(rawSize) && rawSize >= 1 ? Math.min(100, Math.floor(rawSize)) : 20;
     const region = typeof req.query.region === 'string' ? req.query.region : undefined;
+    const rawFilter = typeof req.query.filter === 'string' ? req.query.filter.trim().toLowerCase() : '';
+    const onlyNew = req.query.isNew === 'true' || rawFilter === 'new';
 
     const payload = await getAdminAnalyticsOverview({
       page,
       size,
       usePagination,
       region,
+      onlyNew,
     });
 
     res.status(200).json(payload);

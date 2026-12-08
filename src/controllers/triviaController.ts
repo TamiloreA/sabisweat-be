@@ -125,8 +125,34 @@ export const listAdminRounds = async (req: Request, res: Response, next: NextFun
   try {
     const status = typeof req.query.status === 'string' ? req.query.status.trim() : undefined;
     const month = typeof req.query.month === 'string' ? req.query.month.trim() : undefined;
-    const data = await triviaService.listAdminTriviaRounds({ status, month });
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : undefined;
+    const data = await triviaService.listAdminTriviaRounds({ status, month, category });
     res.status(200).json({ success: true, data });
+  } catch (error) {
+    handleKnownError(error, res, next);
+  }
+};
+
+export const listAdminQuestions = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const category = typeof req.query.category === 'string' ? req.query.category.trim() : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : undefined;
+    const status = typeof req.query.status === 'string' ? req.query.status.trim() : undefined;
+    const result = await triviaService.listAdminTriviaQuestions({ category, search, status });
+    res.status(200).json({ success: true, total: result.total, data: result.data });
+  } catch (error) {
+    handleKnownError(error, res, next);
+  }
+};
+
+export const listAdminRoundParticipants = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const result = await triviaService.listAdminTriviaRoundParticipants(req.params.id);
+    if (!result) {
+      res.status(404).json({ success: false, message: 'Trivia round not found' });
+      return;
+    }
+    res.status(200).json({ success: true, total: result.total, data: result.data });
   } catch (error) {
     handleKnownError(error, res, next);
   }

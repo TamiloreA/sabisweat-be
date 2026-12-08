@@ -26,6 +26,8 @@ export interface AdminOverviewUserRow {
   region: string;
   steps: number;
   streak: number;
+  createdAt: string | null;
+  isNew: boolean;
 }
 
 export interface AdminOverviewResponse {
@@ -411,6 +413,16 @@ async function computeAggregatedSnapshot(now = new Date()): Promise<AggregatedSn
     const storedStreak = Number(profile.streak_count || 0);
     const streak = Math.max(computedStreak, Number.isFinite(storedStreak) ? storedStreak : 0);
 
+    const createdAtIso =
+      typeof profile.created_at === 'string' && profile.created_at.trim()
+        ? profile.created_at.trim()
+        : null;
+    const createdAtMs = createdAtIso ? new Date(createdAtIso).getTime() : NaN;
+    const isNew =
+      Number.isFinite(createdAtMs) &&
+      nowMs - createdAtMs >= 0 &&
+      nowMs - createdAtMs <= thirtyDaysMs;
+
     return {
       userId: uid,
       username: profile.username ? String(profile.username) : null,
@@ -420,6 +432,8 @@ async function computeAggregatedSnapshot(now = new Date()): Promise<AggregatedSn
       region: resolveProfileRegion(profile),
       steps: stepsByUser.get(uid) ?? 0,
       streak,
+      createdAt: createdAtIso,
+      isNew,
     };
   });
 
@@ -488,13 +502,18 @@ export async function getAdminAnalyticsOverview(options?: {
   size?: number;
   usePagination?: boolean;
   region?: string;
+  onlyNew?: boolean;
 }): Promise<AdminOverviewResponse> {
   const snapshot = await getSnapshot();
   const regionFilter = (options?.region || '').trim().toLowerCase();
 
-  const filteredRows = regionFilter
+  let filteredRows = regionFilter
     ? snapshot.allUsersTable.filter((row) => row.region.toLowerCase().includes(regionFilter))
     : snapshot.allUsersTable;
+
+  if (options?.onlyNew) {
+    filteredRows = filteredRows.filter((row) => row.isNew);
+  }
 
   const totalTableRows = filteredRows.length;
   const usePagination = Boolean(options?.usePagination);

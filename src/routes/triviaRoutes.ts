@@ -324,6 +324,12 @@ router.post('/admin/rounds', triviaController.createAdminRound);
  *           type: string
  *           example: "2026-12"
  *         description: Optional `YYYY-MM` filter matching round `starts_at` month
+ *       - in: query
+ *         name: category
+ *         schema:
+ *           type: string
+ *           example: "MOVEMENT"
+ *         description: Optional case-insensitive question category filter (e.g. MOVEMENT, RECOVERY, NUTRITION)
  *     responses:
  *       200:
  *         description: List of trivia rounds
@@ -345,6 +351,64 @@ router.post('/admin/rounds', triviaController.createAdminRound);
  *         description: Missing or invalid bearer token
  */
 router.get('/admin/rounds', triviaController.listAdminRounds);
+
+/**
+ * @openapi
+ * /trivia/admin/questions:
+ *   get:
+ *     summary: List historical Weekly Trivia questions across all rounds (Admin)
+ *     description: >
+ *       Returns a flat list of trivia questions sorted by `starts_at DESC, sort_order ASC`
+ *       with parent round metadata and optional `category`, `search`, and `status` filters.
+ *       Also available at `GET /admin/trivia/questions`.
+ *     tags: [Admin Trivia]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: category
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: search
+ *         schema:
+ *           type: string
+ *       - in: query
+ *         name: status
+ *         schema:
+ *           type: string
+ *           enum: [all, draft, published, closed, archived]
+ *     responses:
+ *       200:
+ *         description: Flat list of historical trivia questions
+ */
+router.get('/admin/questions', triviaController.listAdminQuestions);
+
+/**
+ * @openapi
+ * /trivia/admin/rounds/{id}/participants:
+ *   get:
+ *     summary: List submitted participants for a Weekly Trivia round (Admin)
+ *     description: >
+ *       Returns participants who submitted answers for the round ordered by points and score descending.
+ *       Does not expose email or phone PII. Also available at `GET /admin/trivia/rounds/{id}/participants`.
+ *     tags: [Admin Trivia]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *           format: uuid
+ *     responses:
+ *       200:
+ *         description: Round participants list
+ *       404:
+ *         description: Trivia round not found
+ */
+router.get('/admin/rounds/:id/participants', triviaController.listAdminRoundParticipants);
 
 /**
  * @openapi

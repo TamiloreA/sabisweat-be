@@ -149,6 +149,20 @@ export interface AdminClubReportsResponse {
   size: number;
 }
 
+export interface AdminClubMemberItem {
+  userId: string;
+  displayName: string;
+  username: string | null;
+  role: string;
+  city: string | null;
+  joinedAt: string | null;
+}
+
+export interface AdminClubMembersResponse {
+  total: number;
+  data: AdminClubMemberItem[];
+}
+
 function normalizeImageUrl(url: unknown): string | null {
   if (typeof url !== 'string') return null;
   const trimmed = url.trim();
@@ -401,6 +415,78 @@ export async function getAdminClubById(clubIdOrHandle: string): Promise<AdminClu
   const club = await resolveClubRowByIdOrHandle(clubIdOrHandle);
   if (!club) return null;
   return buildAdminClubDetail(club);
+}
+
+/**
+ * GET /admin/clubs/:id/members
+ * Lists members of a club for the Admin Club Members modal.
+ * Deliberately excludes email/phone PII to respect Sabi Team personalDataAccess rules.
+ */
+export async function listAdminClubMembers(
+  clubIdOrHandle: string
+): Promise<AdminClubMembersResponse | null> {
+  const club = await resolveClubRowByIdOrHandle(clubIdOrHandle);
+  if (!club) return null;
+
+  const { data: memberRows, error } = await supabase
+    .from(CLUB_MEMBERS_TABLE)
+    .select('user_id, role, joined_at')
+    .eq('club_id', club.id)
+    .order('joined_at', { ascending: false });
+
+  if (error) throw error;
+  const rows = memberRows ?? [];
+  if (rows.length === 0) {
+    return { total: 0, data: [] };
+  }
+
+  const userIds = [...new Set(rows.map((r: any) => r.user_id).filter(Boolean))];
+  const { data: profiles, error: profilesErr } = await supabase
+    .from(PROFILES_TABLE)
+    .select('id, first_name, last_name, username, city, region')
+    .in('id', userIds);
+
+  if (profilesErr) throw profilesErr;
+  const profilesMap = new Map<string, any>((profiles ?? []).map((p: any) => [p.id, p]));
+
+  const sortedRows = [...rows].sort((a: any, b: any) => {
+    const aIsAdmin = a.role === 'admin' || a.role === 'owner' ? 0 : 1;
+    const bIsAdmin = b.role === 'admin' || b.role === 'owner' ? 0 : 1;
+    if (aIsAdmin !== bIsAdmin) return aIsAdmin - bIsAdmin;
+    const aTime = a.joined_at ? new Date(a.joined_at).getTime() : 0;
+    const bTime = b.joined_at ? new Date(b.joined_at).getTime() : 0;
+    return bTime - aTime;
+  });
+
+  const data: AdminClubMemberItem[] = sortedRows.map((row: any) => {
+    const profile = profilesMap.get(row.user_id);
+    const fullName = [profile?.first_name, profile?.last_name]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join(' ')
+      .trim();
+    const username =
+      typeof profile?.username === 'string' && profile.username.trim()
+        ? profile.username.trim()
+        : null;
+    const city =
+      (typeof profile?.city === 'string' && profile.city.trim()) ||
+      (typeof profile?.region === 'string' && profile.region.trim()) ||
+      null;
+
+    return {
+      userId: row.user_id,
+      displayName: fullName || username || 'Unknown User',
+      username,
+      role: row.role || 'member',
+      city,
+      joinedAt: row.joined_at ?? null,
+    };
+  });
+
+  return {
+    total: data.length,
+    data,
+  };
 }
 
 /**

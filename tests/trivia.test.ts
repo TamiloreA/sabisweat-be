@@ -6,6 +6,9 @@ import {
   getTriviaResults,
   submitTriviaAnswers,
   createAdminTriviaRound,
+  listAdminTriviaRounds,
+  listAdminTriviaQuestions,
+  listAdminTriviaRoundParticipants,
 } from '../src/services/triviaService';
 import { supabase } from '../src/config/database';
 
@@ -253,5 +256,241 @@ describe('Weekly Trivia service invariants', () => {
         ],
       })
     ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('listAdminTriviaRounds computes averageScore and filters by category (1A)', async () => {
+    const rounds = [
+      { id: 'r-1', title: 'Week 1', starts_at: '2026-12-03T09:00:00Z', status: 'closed' },
+      { id: 'r-2', title: 'Week 2', starts_at: '2026-12-10T09:00:00Z', status: 'published' },
+    ];
+    const questions = [
+      { id: 'q-1', round_id: 'r-1', sort_order: 0, category: 'MOVEMENT', prompt: 'Steps Q' },
+      { id: 'q-2', round_id: 'r-2', sort_order: 0, category: 'RECOVERY', prompt: 'Sleep Q' },
+    ];
+    const submissions = [
+      { round_id: 'r-1', status: 'submitted', score: 4 },
+      { round_id: 'r-1', status: 'submitted', score: 2 },
+      { round_id: 'r-1', status: 'draft', score: 0 },
+      { round_id: 'r-2', status: 'submitted', score: 5 },
+    ];
+
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'trivia_rounds') {
+        return {
+          select: () => ({
+            order: () => ({
+              order: () => Promise.resolve({ data: rounds, error: null }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'trivia_questions') {
+        return {
+          select: () => ({
+            in: () => ({
+              order: () => Promise.resolve({ data: questions, error: null }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'trivia_submissions') {
+        return {
+          select: () => ({
+            in: () => Promise.resolve({ data: submissions, error: null }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const allRounds = await listAdminTriviaRounds();
+    expect(allRounds).toHaveLength(2);
+    expect(allRounds[0]).toMatchObject({ id: 'r-1', participantCount: 2, draftCount: 1, averageScore: 3 });
+    expect(allRounds[1]).toMatchObject({ id: 'r-2', participantCount: 1, draftCount: 0, averageScore: 5 });
+
+    const recoveryOnly = await listAdminTriviaRounds({ category: 'recovery' });
+    expect(recoveryOnly).toHaveLength(1);
+    expect(recoveryOnly[0].id).toBe('r-2');
+  });
+
+  it('listAdminTriviaQuestions returns sorted flat history with category and search filters (1B)', async () => {
+    const rounds = [
+      {
+        id: 'r-old',
+        title: 'Week 1 Challenge',
+        week_label: 'Week 1',
+        week_number: 1,
+        status: 'closed',
+        starts_at: '2026-12-03T09:00:00.000Z',
+      },
+      {
+        id: 'r-new',
+        title: 'Week 2 Challenge',
+        week_label: 'Week 2',
+        week_number: 2,
+        status: 'published',
+        starts_at: '2026-12-10T09:00:00.000Z',
+      },
+    ];
+    const questions = [
+      {
+        id: 'q-old-1',
+        round_id: 'r-old',
+        sort_order: 1,
+        category: 'MOVEMENT',
+        prompt: 'Daily step target?',
+        options: [{ id: 'A', label: 'A', text: '10k' }, { id: 'B', label: 'B', text: '2k' }],
+        correct_option_id: 'A',
+        explanation: 'Walking daily helps endurance.',
+      },
+      {
+        id: 'q-new-2',
+        round_id: 'r-new',
+        sort_order: 2,
+        category: 'NUTRITION',
+        prompt: 'Best hydration source?',
+        options: [{ id: 'A', label: 'A', text: 'Water' }, { id: 'B', label: 'B', text: 'Soda' }],
+        correct_option_id: 'A',
+        explanation: 'Water replenishes electrolytes and endurance.',
+      },
+      {
+        id: 'q-new-1',
+        round_id: 'r-new',
+        sort_order: 1,
+        category: 'RECOVERY',
+        prompt: 'Recommended sleep hours?',
+        options: [{ id: 'A', label: 'A', text: '8h' }, { id: 'B', label: 'B', text: '3h' }],
+        correct_option_id: 'A',
+        explanation: 'Quality sleep aids recovery.',
+      },
+    ];
+
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'trivia_rounds') {
+        return {
+          select: () => ({
+            order: () => Promise.resolve({ data: rounds, error: null }),
+          }),
+        } as any;
+      }
+      if (table === 'trivia_questions') {
+        return {
+          select: () => ({
+            in: () => ({
+              order: () => Promise.resolve({ data: questions, error: null }),
+            }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const all = await listAdminTriviaQuestions();
+    expect(all.total).toBe(3);
+    expect(all.data.map((q) => q.id)).toEqual(['q-new-1', 'q-new-2', 'q-old-1']);
+    expect(all.data[0]).toMatchObject({
+      round_title: 'Week 2 Challenge',
+      round_status: 'published',
+      category: 'RECOVERY',
+    });
+
+    const searched = await listAdminTriviaQuestions({ search: 'endurance' });
+    expect(searched.total).toBe(2);
+    expect(searched.data.map((q) => q.id)).toEqual(['q-new-2', 'q-old-1']);
+
+    const nutritionOnly = await listAdminTriviaQuestions({ category: 'nutrition' });
+    expect(nutritionOnly.total).toBe(1);
+    expect(nutritionOnly.data[0].id).toBe('q-new-2');
+  });
+
+  it('listAdminTriviaRoundParticipants returns submitted participants without email/phone PII (1C)', async () => {
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'trivia_rounds') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: () => Promise.resolve({ data: { id: 'r-1' }, error: null }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'trivia_questions') {
+        return {
+          select: () => ({
+            eq: () => Promise.resolve({ count: 5, error: null }),
+          }),
+        } as any;
+      }
+      if (table === 'trivia_submissions') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () =>
+                Promise.resolve({
+                  data: [
+                    {
+                      user_id: 'u-2',
+                      score: 3,
+                      points_earned: 60,
+                      status: 'submitted',
+                      submitted_at: '2026-12-06T15:00:00.000Z',
+                    },
+                    {
+                      user_id: 'u-1',
+                      score: 5,
+                      points_earned: 100,
+                      status: 'submitted',
+                      submitted_at: '2026-12-06T14:22:00.000Z',
+                    },
+                  ],
+                  error: null,
+                }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'profiles') {
+        return {
+          select: () => ({
+            in: () =>
+              Promise.resolve({
+                data: [
+                  { id: 'u-1', first_name: 'Jane', last_name: 'Doe', username: 'janedoe' },
+                  { id: 'u-2', first_name: 'John', last_name: 'Smith', username: 'johnsmith' },
+                ],
+                error: null,
+              }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const res = await listAdminTriviaRoundParticipants('r-1');
+    expect(res).toEqual({
+      total: 2,
+      data: [
+        {
+          userId: 'u-1',
+          displayName: 'Jane Doe',
+          username: 'janedoe',
+          score: 5,
+          totalQuestions: 5,
+          points: 100,
+          status: 'submitted',
+          submittedAt: '2026-12-06T14:22:00.000Z',
+        },
+        {
+          userId: 'u-2',
+          displayName: 'John Smith',
+          username: 'johnsmith',
+          score: 3,
+          totalQuestions: 5,
+          points: 60,
+          status: 'submitted',
+          submittedAt: '2026-12-06T15:00:00.000Z',
+        },
+      ],
+    });
   });
 });

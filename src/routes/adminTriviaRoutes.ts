@@ -20,6 +20,9 @@ router.use(requireAuth);
 
 router.post('/rounds', triviaController.createAdminRound);
 router.get('/rounds', triviaController.listAdminRounds);
+router.get('/questions', triviaController.listAdminQuestions);
+router.get('/leaderboard', triviaController.getLeaderboard);
+router.get('/rounds/:id/participants', triviaController.listAdminRoundParticipants);
 router.get('/rounds/:id', triviaController.getAdminRoundById);
 router.patch('/rounds/:id', triviaController.updateAdminRound);
 router.delete('/rounds/:id', triviaController.deleteAdminRound);
