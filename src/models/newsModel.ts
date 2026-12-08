@@ -19,6 +19,7 @@ export interface NewsItem {
   subtitle: string;
   description: string;
   imageUrl: string | null;
+  authorName?: string | null;
   date: string;
   time: string;
   createdAt: string;
@@ -87,6 +88,8 @@ export interface CreateNewsInput {
   subtitle?: string;
   description?: string;
   imageUrl?: string;
+  authorName?: string;
+  createdBy?: string;
   tag?: string;
   kind?: 'article' | 'poll';
   pollOptions?: string[];

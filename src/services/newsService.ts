@@ -106,14 +106,62 @@ async function getCounts(newsIds: string[], userId?: string) {
   return { likes, comments, likedByMe };
 }
 
-function toNewsItem(row: any, counts: { likes: Map<string, number>; comments: Map<string, number>; likedByMe: Set<string> }, poll: NewsPoll | null): NewsItem {
+async function resolveAuthorNames(rows: any[]): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const creatorIds = new Set<string>();
+
+  for (const row of rows) {
+    const explicit = typeof row.author_name === 'string' ? row.author_name.trim() : '';
+    if (explicit) {
+      result.set(row.id, explicit);
+    } else if (typeof row.created_by === 'string' && row.created_by.trim()) {
+      creatorIds.add(row.created_by.trim());
+    }
+  }
+
+  if (creatorIds.size > 0) {
+    const { data: profiles } = await supabase
+      .from(PROFILES_TABLE)
+      .select('id, first_name, last_name, username')
+      .in('id', Array.from(creatorIds));
+
+    const nameByUserId = new Map<string, string>();
+    for (const p of profiles ?? []) {
+      const first = typeof p.first_name === 'string' ? p.first_name.trim() : '';
+      const full = [p.first_name, p.last_name].filter(Boolean).join(' ').trim();
+      const chosen = first || full || (typeof p.username === 'string' ? p.username.trim() : '');
+      if (chosen) nameByUserId.set(p.id, chosen);
+    }
+
+    for (const row of rows) {
+      if (!result.has(row.id) && typeof row.created_by === 'string') {
+        const resolved = nameByUserId.get(row.created_by.trim());
+        if (resolved) result.set(row.id, resolved);
+      }
+    }
+  }
+
+  return result;
+}
+
+function toNewsItem(
+  row: any,
+  counts: { likes: Map<string, number>; comments: Map<string, number>; likedByMe: Set<string> },
+  poll: NewsPoll | null,
+  authorName?: string | null
+): NewsItem {
   const { date, time } = formatNewsDate(row.created_at);
+  const resolvedAuthor =
+    (typeof authorName === 'string' && authorName.trim()) ||
+    (typeof row.author_name === 'string' && row.author_name.trim()) ||
+    'Sabi Sweat';
   return {
     id: row.id,
     title: row.title,
     subtitle: row.subtitle ?? '',
     description: row.description ?? '',
     imageUrl: row.image_url ?? null,
+    authorName: resolvedAuthor,
     date,
     time,
     createdAt: row.created_at,
@@ -135,14 +183,15 @@ export async function getNews(userId?: string): Promise<NewsItem[]> {
   if (!rows?.length) return [];
 
   const ids = rows.map((r) => r.id);
-  const [counts, polls] = await Promise.all([
+  const [counts, polls, authorNames] = await Promise.all([
     getCounts(ids, userId),
     Promise.all(
       rows.map((row) => (row.kind === 'poll' ? getPollForNews(row.id, userId) : Promise.resolve(null)))
     ),
+    resolveAuthorNames(rows),
   ]);
 
-  return rows.map((row, index) => toNewsItem(row, counts, polls[index]));
+  return rows.map((row, index) => toNewsItem(row, counts, polls[index], authorNames.get(row.id)));
 }
 
 export async function getNewsById(id: string, userId?: string): Promise<NewsDetail | null> {
@@ -177,8 +226,11 @@ export async function getNewsById(id: string, userId?: string): Promise<NewsDeta
     likedByMe.add(id);
   }
 
-  const poll = row.kind === 'poll' ? await getPollForNews(id, userId) : null;
-  const item = toNewsItem(row, { likes, comments: commentsCountMap, likedByMe }, poll);
+  const [poll, authorNames] = await Promise.all([
+    row.kind === 'poll' ? getPollForNews(id, userId) : Promise.resolve(null),
+    resolveAuthorNames([row]),
+  ]);
+  const item = toNewsItem(row, { likes, comments: commentsCountMap, likedByMe }, poll, authorNames.get(row.id));
 
   const comments: NewsCommentItem[] = commentRows.map((c: any) => ({
     id: c.id,
@@ -267,18 +319,52 @@ export async function voteOnPoll(optionId: string, userId: string): Promise<Poll
 export async function createNews(input: CreateNewsInput): Promise<NewsItem> {
   const kind = input.kind === 'poll' ? 'poll' : 'article';
 
-  const { data: row, error } = await supabase
+  const basePayload: Record<string, any> = {
+    title: input.title,
+    subtitle: input.subtitle ?? '',
+    description: input.description ?? '',
+    image_url: input.imageUrl ?? null,
+    tag: input.tag ?? 'general',
+    kind,
+  };
+
+  let resolvedAuthorName = input.authorName?.trim() || undefined;
+  if (!resolvedAuthorName && input.createdBy) {
+    const { data: profile } = await supabase
+      .from(PROFILES_TABLE)
+      .select('first_name, last_name, username')
+      .eq('id', input.createdBy)
+      .maybeSingle();
+    if (profile) {
+      resolvedAuthorName =
+        (typeof profile.first_name === 'string' && profile.first_name.trim()) ||
+        [profile.first_name, profile.last_name].filter(Boolean).join(' ').trim() ||
+        (typeof profile.username === 'string' && profile.username.trim()) ||
+        undefined;
+    }
+  }
+
+  const extendedPayload: Record<string, any> = {
+    ...basePayload,
+    ...(resolvedAuthorName ? { author_name: resolvedAuthorName } : {}),
+    ...(input.createdBy ? { created_by: input.createdBy } : {}),
+  };
+
+  let { data: row, error } = await supabase
     .from(NEWS_TABLE)
-    .insert({
-      title: input.title,
-      subtitle: input.subtitle ?? '',
-      description: input.description ?? '',
-      image_url: input.imageUrl ?? null,
-      tag: input.tag ?? 'general',
-      kind,
-    })
+    .insert(extendedPayload)
     .select()
     .single();
+
+  if (error && (error.code === '42703' || error.code === 'PGRST204' || /author_name|created_by/i.test(error.message ?? ''))) {
+    const retry = await supabase
+      .from(NEWS_TABLE)
+      .insert(basePayload)
+      .select()
+      .single();
+    row = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw error;
 
@@ -301,7 +387,7 @@ export async function createNews(input: CreateNewsInput): Promise<NewsItem> {
 
   const counts = { likes: new Map<string, number>(), comments: new Map<string, number>(), likedByMe: new Set<string>() };
   const poll = kind === 'poll' ? await getPollForNews(row.id) : null;
-  const item = toNewsItem(row, counts, poll);
+  const item = toNewsItem(row, counts, poll, resolvedAuthorName);
   if (poll && input.pollEndsAt) {
     poll.endsAt = input.pollEndsAt;
     item.poll = poll;
