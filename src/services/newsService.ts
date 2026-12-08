@@ -194,10 +194,11 @@ function toNewsItem(
   authorName?: string | null
 ): NewsItem {
   const { date, time } = formatNewsDate(row.created_at);
+  const defaultOfficialAuthor = row.kind === 'poll' ? 'Precious from Sabi Sweat' : 'Sabi Sweat';
   const resolvedAuthor =
     (typeof authorName === 'string' && authorName.trim()) ||
     (typeof row.author_name === 'string' && row.author_name.trim()) ||
-    'Sabi Sweat';
+    defaultOfficialAuthor;
   const pollClosedMeta = poll ? resolvePollClosedState(row) : null;
   return {
     id: row.id,
@@ -642,6 +643,11 @@ export async function createPublicOfficialPoll(
     closesAtIso = d.toISOString();
   }
 
+  const resolvedAuthorName =
+    typeof input.authorName === 'string' && input.authorName.trim()
+      ? input.authorName.trim()
+      : 'Precious from Sabi Sweat';
+
   const created = await createNews({
     title,
     subtitle: '',
@@ -650,7 +656,7 @@ export async function createPublicOfficialPoll(
     kind: 'poll',
     pollOptions: options,
     pollEndsAt: closesAtIso,
-    authorName: input.authorName,
+    authorName: resolvedAuthorName,
   });
 
   const pollOptions = (created.poll?.options ?? []).map((opt) => ({
