@@ -62,6 +62,25 @@ export const requireAuth = (req: Request, res: Response, next: NextFunction): vo
 };
 
 /**
+ * Populates `req.user` when a valid Bearer token is present, but allows
+ * unauthenticated callers through without returning 401.
+ */
+export const optionalAuth = (req: Request, _res: Response, next: NextFunction): void => {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+
+  if (token) {
+    const claims = decodeJwtPayload(token);
+    if (claims?.sub && (!claims.exp || claims.exp >= Math.floor(Date.now() / 1000))) {
+      req.user = { ...claims, id: claims.sub };
+      req.token = token;
+    }
+  }
+
+  next();
+};
+
+/**
  * Checks whether the decoded JWT claims belong to an authorized SabiSweat administrator.
  * Matches accounts provisioned via `scripts/create_admin.js` (app_metadata / user_metadata)
  * as well as optional `ADMIN_EMAILS` environment whitelist and Supabase `service_role` tokens.

@@ -1,42 +1,20 @@
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth';
+import { optionalAuth, requireAuth } from '../middleware/auth';
 import * as triviaController from '../controllers/triviaController';
 
 const router = Router();
-
-router.use(requireAuth);
-
-// ─── Member endpoints (News tab Weekly Trivia) ──────────────────────────────
-
-/**
- * @openapi
- * /trivia/overview:
- *   get:
- *     summary: Get Weekly Trivia overview for the current user
- *     description: Returns the current round, previous round, and full archive of closed past rounds (`pastRounds`) for the News tab banner and Weekly Trivia screen.
- *     tags: [Trivia]
- *     security:
- *       - bearerAuth: []
- *     responses:
- *       200:
- *         description: Trivia overview loaded
- *       401:
- *         description: Missing or invalid bearer token
- */
-router.get('/overview', triviaController.getOverview);
 
 /**
  * @openapi
  * /trivia/leaderboard:
  *   get:
- *     summary: Get Weekly Trivia leaderboard
+ *     summary: Get Weekly Trivia leaderboard (public or authenticated)
  *     description: >
  *       Returns trivia standings scoped by `week` (latest or specific `roundId`),
  *       `month` (calendar month cumulative standings via optional `month=YYYY-MM`),
  *       or `all_time` (cumulative across all closed rounds).
+ *       When a Bearer token is supplied, `currentUserEntry` and `isCurrentUser` are populated.
  *     tags: [Trivia]
- *     security:
- *       - bearerAuth: []
  *     parameters:
  *       - in: query
  *         name: scope
@@ -59,10 +37,29 @@ router.get('/overview', triviaController.getOverview);
  *     responses:
  *       200:
  *         description: Leaderboard standings
+ */
+router.get('/leaderboard', optionalAuth, triviaController.getLeaderboard);
+
+router.use(requireAuth);
+
+// ─── Member endpoints (News tab Weekly Trivia) ──────────────────────────────
+
+/**
+ * @openapi
+ * /trivia/overview:
+ *   get:
+ *     summary: Get Weekly Trivia overview for the current user
+ *     description: Returns the current round, previous round, and full archive of closed past rounds (`pastRounds`) for the News tab banner and Weekly Trivia screen.
+ *     tags: [Trivia]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Trivia overview loaded
  *       401:
  *         description: Missing or invalid bearer token
  */
-router.get('/leaderboard', triviaController.getLeaderboard);
+router.get('/overview', triviaController.getOverview);
 
 /**
  * @openapi

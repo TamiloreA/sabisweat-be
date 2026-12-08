@@ -95,3 +95,30 @@ export interface CreateNewsInput {
   pollOptions?: string[];
   pollEndsAt?: string;
 }
+
+export interface PublicPollOption {
+  id: string;
+  text: string;
+  votesCount: number;
+  percentage: number;
+}
+
+export interface PublicPollItem {
+  id: string;
+  title: string;
+  description: string;
+  status: 'active' | 'closed';
+  isOfficial: true;
+  totalVotes: number;
+  options: PublicPollOption[];
+  createdAt: string;
+  closesAt: string | null;
+}
+
+export interface CreatePublicPollInput {
+  title: string;
+  description?: string;
+  pollOptions: string[];
+  closesAt?: string;
+  authorName?: string;
+}

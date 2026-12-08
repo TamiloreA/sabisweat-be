@@ -9,6 +9,8 @@ import {
   PollVoteResult,
   CreateNewsInput,
   PollResult,
+  PublicPollItem,
+  CreatePublicPollInput,
 } from '../models/newsModel';
 
 const NEWS_TABLE = 'news';
@@ -144,6 +146,46 @@ async function resolveAuthorNames(rows: any[]): Promise<Map<string, string>> {
   return result;
 }
 
+function resolvePollClosedState(row: any): {
+  status: 'active' | 'closed';
+  closesAt: string | null;
+  mobileEndsAt: string | null;
+} {
+  const rawEndsAt =
+    typeof row?.poll_ends_at === 'string' && row.poll_ends_at.trim()
+      ? row.poll_ends_at.trim()
+      : null;
+  const endsMs = rawEndsAt ? new Date(rawEndsAt).getTime() : NaN;
+  const pastEnd = !Number.isNaN(endsMs) && endsMs <= Date.now();
+  const explicitClosed =
+    String(row?.status ?? '').toLowerCase() === 'closed' ||
+    String(row?.tag ?? '').toLowerCase() === 'poll_closed';
+
+  if (explicitClosed || pastEnd) {
+    const closedIso = rawEndsAt || new Date(0).toISOString();
+    return {
+      status: 'closed',
+      closesAt: rawEndsAt,
+      mobileEndsAt: closedIso,
+    };
+  }
+
+  return {
+    status: 'active',
+    closesAt: rawEndsAt,
+    mobileEndsAt: rawEndsAt,
+  };
+}
+
+function isMissingColumnError(error: any): boolean {
+  if (!error) return false;
+  return (
+    error.code === '42703' ||
+    error.code === 'PGRST204' ||
+    /author_name|created_by|poll_ends_at|status/i.test(error.message ?? '')
+  );
+}
+
 function toNewsItem(
   row: any,
   counts: { likes: Map<string, number>; comments: Map<string, number>; likedByMe: Set<string> },
@@ -155,6 +197,7 @@ function toNewsItem(
     (typeof authorName === 'string' && authorName.trim()) ||
     (typeof row.author_name === 'string' && row.author_name.trim()) ||
     'Sabi Sweat';
+  const pollClosedMeta = poll ? resolvePollClosedState(row) : null;
   return {
     id: row.id,
     title: row.title,
@@ -169,7 +212,13 @@ function toNewsItem(
     commentsCount: counts.comments.get(row.id) ?? 0,
     likedByMe: counts.likedByMe.has(row.id),
     tag: row.tag ?? 'general',
-    poll: poll ? { ...poll, question: row.title } : null,
+    poll: poll
+      ? {
+          ...poll,
+          question: row.title,
+          endsAt: poll.endsAt ?? pollClosedMeta?.mobileEndsAt ?? null,
+        }
+      : null,
   };
 }
 
@@ -290,6 +339,17 @@ export async function voteOnPoll(optionId: string, userId: string): Promise<Poll
 
   if (optionError || !option) throw new Error('Poll option not found');
 
+  // Block votes on closed official polls
+  const { data: parentNews } = await supabase
+    .from(NEWS_TABLE)
+    .select('*')
+    .eq('id', option.news_id)
+    .maybeSingle();
+
+  if (parentNews && resolvePollClosedState(parentNews).status === 'closed') {
+    throw Object.assign(new Error('This poll is closed'), { status: 400 });
+  }
+
   // One vote per user per poll: remove any existing vote in this poll first
   const { data: siblingOptions } = await supabase
     .from(OPTIONS_TABLE)
@@ -348,6 +408,8 @@ export async function createNews(input: CreateNewsInput): Promise<NewsItem> {
     ...basePayload,
     ...(resolvedAuthorName ? { author_name: resolvedAuthorName } : {}),
     ...(input.createdBy ? { created_by: input.createdBy } : {}),
+    ...(kind === 'poll' && input.pollEndsAt ? { poll_ends_at: input.pollEndsAt } : {}),
+    ...(kind === 'poll' ? { status: 'active' } : {}),
   };
 
   let { data: row, error } = await supabase
@@ -356,7 +418,7 @@ export async function createNews(input: CreateNewsInput): Promise<NewsItem> {
     .select()
     .single();
 
-  if (error && (error.code === '42703' || error.code === 'PGRST204' || /author_name|created_by/i.test(error.message ?? ''))) {
+  if (isMissingColumnError(error)) {
     const retry = await supabase
       .from(NEWS_TABLE)
       .insert(basePayload)
@@ -451,4 +513,241 @@ export async function getPollResult(newsId: string): Promise<PollResult | null> 
       })),
     })),
   };
+}
+
+// ─── Public Content Studio: Official Community Polls (/polls/public*) ────────
+
+function toPublicPollItem(
+  row: any,
+  options: Array<{ id: string; text: string }>,
+  voteCountsByOption: Map<string, number>
+): PublicPollItem {
+  const totalVotes = options.reduce((sum, opt) => sum + (voteCountsByOption.get(opt.id) ?? 0), 0);
+  const { status, closesAt } = resolvePollClosedState(row);
+
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description?.trim() || 'Poll',
+    status,
+    isOfficial: true,
+    totalVotes,
+    options: options.map((opt) => {
+      const votesCount = voteCountsByOption.get(opt.id) ?? 0;
+      const percentage = totalVotes > 0 ? Math.round((votesCount / totalVotes) * 100) : 0;
+      return {
+        id: opt.id,
+        text: opt.text,
+        votesCount,
+        percentage,
+      };
+    }),
+    createdAt: row.created_at,
+    closesAt,
+  };
+}
+
+export async function listPublicOfficialPolls(filters?: {
+  status?: string;
+  search?: string;
+}): Promise<{ total: number; data: PublicPollItem[] }> {
+  const { data: rows, error } = await supabase
+    .from(NEWS_TABLE)
+    .select('*')
+    .eq('kind', 'poll')
+    .order('created_at', { ascending: false });
+
+  if (error) throw error;
+  if (!rows?.length) return { total: 0, data: [] };
+
+  const newsIds = rows.map((r) => r.id);
+  const { data: optionRows, error: optionsError } = await supabase
+    .from(OPTIONS_TABLE)
+    .select('id, news_id, text, sort_order')
+    .in('news_id', newsIds)
+    .order('sort_order', { ascending: true });
+
+  if (optionsError) throw optionsError;
+
+  const optionIds = (optionRows ?? []).map((o) => o.id);
+  const voteCountsByOption = new Map<string, number>();
+
+  if (optionIds.length > 0) {
+    const { data: voteRows, error: votesError } = await supabase
+      .from(VOTES_TABLE)
+      .select('option_id')
+      .in('option_id', optionIds);
+
+    if (votesError) throw votesError;
+    for (const v of voteRows ?? []) {
+      voteCountsByOption.set(v.option_id, (voteCountsByOption.get(v.option_id) ?? 0) + 1);
+    }
+  }
+
+  const optionsByNewsId = new Map<string, Array<{ id: string; text: string }>>();
+  for (const opt of optionRows ?? []) {
+    const list = optionsByNewsId.get(opt.news_id) ?? [];
+    list.push({ id: opt.id, text: opt.text });
+    optionsByNewsId.set(opt.news_id, list);
+  }
+
+  let items = rows.map((row) =>
+    toPublicPollItem(row, optionsByNewsId.get(row.id) ?? [], voteCountsByOption)
+  );
+
+  const normalizedStatus = filters?.status?.trim().toLowerCase();
+  if (normalizedStatus === 'active' || normalizedStatus === 'closed') {
+    items = items.filter((item) => item.status === normalizedStatus);
+  }
+
+  const normalizedSearch = filters?.search?.trim().toLowerCase();
+  if (normalizedSearch) {
+    items = items.filter((item) => {
+      const inTitle = item.title.toLowerCase().includes(normalizedSearch);
+      const inDesc = item.description.toLowerCase().includes(normalizedSearch);
+      const inOpts = item.options.some((opt) => opt.text.toLowerCase().includes(normalizedSearch));
+      return inTitle || inDesc || inOpts;
+    });
+  }
+
+  return { total: items.length, data: items };
+}
+
+export async function createPublicOfficialPoll(
+  input: CreatePublicPollInput
+): Promise<PublicPollItem> {
+  const title = typeof input.title === 'string' ? input.title.trim() : '';
+  if (!title) {
+    throw Object.assign(new Error('title is required'), { status: 400 });
+  }
+
+  const rawOptions = Array.isArray(input.pollOptions) ? input.pollOptions : [];
+  const options = rawOptions
+    .filter((o): o is string => typeof o === 'string')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  if (options.length < 2 || options.length > 6) {
+    throw Object.assign(new Error('pollOptions must contain between 2 and 6 non-empty options'), {
+      status: 400,
+    });
+  }
+
+  let closesAtIso: string | undefined;
+  if (input.closesAt) {
+    const d = new Date(input.closesAt);
+    if (Number.isNaN(d.getTime())) {
+      throw Object.assign(new Error('closesAt must be a valid ISO timestamp'), { status: 400 });
+    }
+    closesAtIso = d.toISOString();
+  }
+
+  const created = await createNews({
+    title,
+    subtitle: '',
+    description: typeof input.description === 'string' && input.description.trim() ? input.description.trim() : 'Poll',
+    tag: 'poll',
+    kind: 'poll',
+    pollOptions: options,
+    pollEndsAt: closesAtIso,
+    authorName: input.authorName,
+  });
+
+  const pollOptions = (created.poll?.options ?? []).map((opt) => ({
+    id: opt.id,
+    text: opt.text,
+    votesCount: opt.votesCount ?? 0,
+    percentage: opt.percent ?? 0,
+  }));
+
+  return {
+    id: created.id,
+    title: created.title,
+    description: created.description || 'Poll',
+    status: 'active',
+    isOfficial: true,
+    totalVotes: created.poll?.totalVotes ?? 0,
+    options: pollOptions,
+    createdAt: created.createdAt,
+    closesAt: closesAtIso ?? created.poll?.endsAt ?? null,
+  };
+}
+
+export async function closePublicOfficialPoll(id: string): Promise<PublicPollItem | null> {
+  const { data: existing, error: fetchError } = await supabase
+    .from(NEWS_TABLE)
+    .select('*')
+    .eq('id', id)
+    .eq('kind', 'poll')
+    .maybeSingle();
+
+  if (fetchError) throw fetchError;
+  if (!existing) return null;
+
+  const nowIso = new Date().toISOString();
+  let { data: updated, error: updateError } = await supabase
+    .from(NEWS_TABLE)
+    .update({ status: 'closed', poll_ends_at: nowIso })
+    .eq('id', id)
+    .select('*')
+    .single();
+
+  if (isMissingColumnError(updateError)) {
+    const fallback = await supabase
+      .from(NEWS_TABLE)
+      .update({ tag: 'poll_closed' })
+      .eq('id', id)
+      .select('*')
+      .single();
+    updated = fallback.data;
+    updateError = fallback.error;
+  }
+
+  if (updateError) throw updateError;
+
+  const { data: optionRows, error: optionsError } = await supabase
+    .from(OPTIONS_TABLE)
+    .select('id, text')
+    .eq('news_id', id)
+    .order('sort_order', { ascending: true });
+
+  if (optionsError) throw optionsError;
+
+  const optionIds = (optionRows ?? []).map((o) => o.id);
+  const voteCountsByOption = new Map<string, number>();
+
+  if (optionIds.length > 0) {
+    const { data: voteRows, error: votesError } = await supabase
+      .from(VOTES_TABLE)
+      .select('option_id')
+      .in('option_id', optionIds);
+
+    if (votesError) throw votesError;
+    for (const v of voteRows ?? []) {
+      voteCountsByOption.set(v.option_id, (voteCountsByOption.get(v.option_id) ?? 0) + 1);
+    }
+  }
+
+  return toPublicPollItem(updated ?? { ...existing, status: 'closed', poll_ends_at: nowIso }, optionRows ?? [], voteCountsByOption);
+}
+
+export async function deletePublicOfficialPoll(id: string): Promise<boolean> {
+  const { data: existing, error: fetchError } = await supabase
+    .from(NEWS_TABLE)
+    .select('id')
+    .eq('id', id)
+    .eq('kind', 'poll')
+    .maybeSingle();
+
+  if (fetchError) throw fetchError;
+  if (!existing) return false;
+
+  const { error: deleteError } = await supabase
+    .from(NEWS_TABLE)
+    .delete()
+    .eq('id', id)
+    .eq('kind', 'poll');
+
+  if (deleteError) throw deleteError;
+  return true;
 }
