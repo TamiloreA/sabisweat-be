@@ -1174,6 +1174,12 @@ export async function getLeaderboard(
   const dailyTarget = typeof challenge.goal_value === 'number' && challenge.goal_value > 0 ? challenge.goal_value : 10000;
   const challengeTotalDays = daysBetween(challenge.start_at, challenge.end_at);
 
+  // Do not expose rankings or participants before the challenge has started
+  const startMs = new Date(challenge.start_at).getTime();
+  if (!Number.isNaN(startMs) && startMs > Date.now()) {
+    return { page, size, total: 0, goalType, currentUser: null, data: [] };
+  }
+
   // 2. Get all active participants
   const { data: participants, error: pError } = await supabase
     .from(PARTICIPANTS_TABLE)
