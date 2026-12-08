@@ -1268,20 +1268,20 @@ export async function getLeaderboard(
   const start = page * size;
   const pageData = ranked.slice(start, start + size);
 
-  // 4. Find currentUser ranking object (if authenticated and participant with progress)
+  // 4. Find currentUser ranking object (always returned for any authenticated participant, even at 0 steps)
   let currentUser: LeaderboardEntry | null = null;
   const userIndex = currentUserId ? ranked.findIndex((r) => r.userId === currentUserId) : -1;
-  const hasUserProgress = userIndex !== -1 && (isDailyStep ? ranked[userIndex].successfulDays > 0 || ranked[userIndex].steps > 0 : ranked[userIndex].steps > 0);
+  const isParticipant = userIndex !== -1;
 
   // 5. Fetch profiles for page + current user (if needed)
   const profileIdsToFetch = [...pageData.map((r) => r.userId)];
-  if (currentUserId && hasUserProgress && !profileIdsToFetch.includes(currentUserId)) {
+  if (currentUserId && isParticipant && !profileIdsToFetch.includes(currentUserId)) {
     profileIdsToFetch.push(currentUserId);
   }
 
   const profileMap = await fetchProfilesMap(profileIdsToFetch);
 
-  if (currentUserId && hasUserProgress) {
+  if (currentUserId && isParticipant) {
     const userRank = userIndex + 1;
     const userMetric = ranked[userIndex];
     currentUser = {
