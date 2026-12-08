@@ -30,6 +30,7 @@ export const listAdminClubs = async (req: Request, res: Response, next: NextFunc
     const search = parseOptionalString(req.query.search);
     const rawScope = parseOptionalString(req.query.locationScope)?.toLowerCase();
     const rawStatus = parseOptionalString(req.query.status)?.toLowerCase();
+    const rawFeatured = parseOptionalString(req.query.featured)?.toLowerCase();
 
     let locationScope: ClubLocationScope | undefined;
     if (rawScope && rawScope !== 'all') {
@@ -55,10 +56,26 @@ export const listAdminClubs = async (req: Request, res: Response, next: NextFunc
       status = rawStatus as adminClubService.AdminClubStatus;
     }
 
+    let featured: boolean | undefined;
+    if (rawFeatured && rawFeatured !== 'all') {
+      if (rawFeatured === 'true') {
+        featured = true;
+      } else if (rawFeatured === 'false') {
+        featured = false;
+      } else {
+        res.status(400).json({
+          success: false,
+          message: "featured must be 'true', 'false', or 'all'",
+        });
+        return;
+      }
+    }
+
     const result = await adminClubService.listAdminClubs({
       search,
       locationScope,
       status,
+      featured,
       page,
       size,
     });
@@ -146,6 +163,33 @@ export const updateAdminClubStatus = async (req: Request, res: Response, next: N
   }
 };
 
+export const updateAdminClubFeatured = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = parseOptionalString(req.params.id);
+    if (!id) {
+      res.status(400).json({ success: false, message: 'Club id is required' });
+      return;
+    }
+
+    if (typeof req.body?.isFeatured !== 'boolean') {
+      res.status(400).json({ success: false, message: 'isFeatured must be a boolean' });
+      return;
+    }
+
+    const updatedClub = await adminClubService.updateAdminClubFeatured(id, {
+      isFeatured: req.body.isFeatured,
+    });
+
+    res.status(200).json(updatedClub);
+  } catch (error: any) {
+    if (error?.status) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+};
+
 export const createAdminClub = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const {
@@ -160,6 +204,7 @@ export const createAdminClub = async (req: Request, res: Response, next: NextFun
       regions,
       isPrivate,
       isOfficial,
+      isFeatured,
       theme,
       profileImageBase64,
       heroImageBase64,
@@ -270,6 +315,10 @@ export const createAdminClub = async (req: Request, res: Response, next: NextFun
       res.status(400).json({ success: false, message: 'isOfficial must be a boolean' });
       return;
     }
+    if (isFeatured !== undefined && typeof isFeatured !== 'boolean') {
+      res.status(400).json({ success: false, message: 'isFeatured must be a boolean' });
+      return;
+    }
 
     // 6. Validate optional base64 images
     let cleanProfileImageBase64: string | undefined;
@@ -303,6 +352,7 @@ export const createAdminClub = async (req: Request, res: Response, next: NextFun
         regions: cleanRegions,
         isPrivate: isPrivate ?? false,
         isOfficial: isOfficial ?? true,
+        isFeatured: isFeatured ?? false,
         theme: cleanTheme,
         profileImageBase64: cleanProfileImageBase64,
         heroImageBase64: cleanHeroImageBase64,

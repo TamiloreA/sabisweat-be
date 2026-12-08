@@ -1085,6 +1085,7 @@ export async function getPostById(postId: string, userId?: string): Promise<Feed
 export interface CreateClubOptions {
   approveImmediately?: boolean;
   allowOfficial?: boolean;
+  allowFeatured?: boolean;
 }
 
 export async function createClub(
@@ -1143,6 +1144,8 @@ export async function createClub(
 
   const isApprovedImmediately = Boolean(options.approveImmediately);
   const isOfficial = options.allowOfficial ? Boolean(input.isOfficial) : false;
+  const isFeatured =
+    options.allowFeatured && isApprovedImmediately ? Boolean(input.isFeatured) : false;
 
   const rowToInsert: Record<string, any> = {
     id: clubId,
@@ -1161,6 +1164,8 @@ export async function createClub(
     status: isApprovedImmediately ? 'approved' : 'pending',
     ...(isApprovedImmediately ? { approved_at: new Date().toISOString() } : {}),
     is_official: isOfficial,
+    is_featured: isFeatured,
+    featured_at: isFeatured ? new Date().toISOString() : null,
     created_by: author.sub,
     is_private: input.isPrivate ?? true,
   };
@@ -1172,7 +1177,13 @@ export async function createClub(
     .select()
     .single();
 
-  if (clubError && (clubError.message?.includes('location_scope') || clubError.message?.includes('is_official'))) {
+  if (
+    clubError &&
+    (clubError.message?.includes('location_scope') ||
+      clubError.message?.includes('is_official') ||
+      clubError.message?.includes('is_featured') ||
+      clubError.message?.includes('featured_at'))
+  ) {
     if (clubError.message?.includes('location_scope')) {
       delete rowToInsert.location_scope;
       delete rowToInsert.country;
@@ -1182,6 +1193,10 @@ export async function createClub(
     }
     if (clubError.message?.includes('is_official')) {
       delete rowToInsert.is_official;
+    }
+    if (clubError.message?.includes('is_featured') || clubError.message?.includes('featured_at')) {
+      delete rowToInsert.is_featured;
+      delete rowToInsert.featured_at;
     }
     const retry = await supabase
       .from(CLUBS_TABLE)
@@ -1227,6 +1242,8 @@ export async function createClub(
     profileImageUrl: clubData.profile_image_url,
     theme: clubData.theme,
     isOfficial: Boolean(clubData.is_official ?? isOfficial),
+    isFeatured: Boolean(clubData.is_featured ?? isFeatured),
+    featuredAt: clubData.featured_at ?? null,
     status: clubData.status,
     membersCount: 1,
     joinStatus: 'joined',
@@ -1279,8 +1296,17 @@ export async function getClubs(
     }
   }
 
-  // Sort clubs: official content first (Tier 0), then exact region (Tier 1), same country (Tier 2), neighbouring (Tier 3), global (Tier 4)
+  // Sort clubs: admin-featured first, then official content (Tier 0), exact region (Tier 1), same country (Tier 2), neighbouring (Tier 3), global (Tier 4)
   clubs.sort((a: any, b: any) => {
+    const aFeatured = Boolean(a.is_featured);
+    const bFeatured = Boolean(b.is_featured);
+    if (aFeatured !== bFeatured) return aFeatured ? -1 : 1;
+    if (aFeatured && bFeatured) {
+      const aFeaturedAt = a.featured_at ? new Date(a.featured_at).getTime() : 0;
+      const bFeaturedAt = b.featured_at ? new Date(b.featured_at).getTime() : 0;
+      if (aFeaturedAt !== bFeaturedAt) return bFeaturedAt - aFeaturedAt;
+    }
+
     const pA = getGeoPriority(userCountry, userRegion, {
       isOfficial: a.is_official,
       country: a.country_code || a.country,
@@ -1377,6 +1403,8 @@ export async function getClubs(
     profileImageUrl: club.profile_image_url,
     theme: club.theme,
     isOfficial: Boolean(club.is_official),
+    isFeatured: Boolean(club.is_featured),
+    featuredAt: club.featured_at ?? null,
     status: club.status,
     membersCount: memberCounts.get(club.id) ?? (typeof club.members_count === 'number' ? club.members_count : 0),
     joinStatus: (userId ? (myJoinedClubs.has(club.id) ? 'joined' : (myPendingRequests.has(club.id) ? 'pending' : 'none')) : 'none') as 'joined' | 'pending' | 'none',
@@ -1458,6 +1486,8 @@ export async function getClubById(clubId: string, userId?: string): Promise<Club
     profileImageUrl: club.profile_image_url,
     theme: club.theme,
     isOfficial: Boolean(club.is_official),
+    isFeatured: Boolean(club.is_featured),
+    featuredAt: club.featured_at ?? null,
     status: club.status,
     membersCount: exactCount,
     joinStatus: userId ? (isMember ? 'joined' : (isPending ? 'pending' : 'none')) : 'none',

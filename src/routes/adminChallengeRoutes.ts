@@ -5,6 +5,7 @@
  * - POST /admin/challenges
  * - GET /admin/challenges/overview
  * - GET /admin/challenges/:id
+ * - PATCH /admin/challenges/:id/featured
  * - PATCH /admin/challenges/:id
  * - DELETE /admin/challenges/:id
  */
@@ -16,6 +17,7 @@ import {
   getAdminChallengeOverview,
   getAdminChallengeById,
   updateAdminChallenge,
+  updateAdminChallengeFeatured,
   deleteAdminChallenge,
 } from '../controllers/adminChallengeController';
 
@@ -135,9 +137,16 @@ router.post('/', requireAuth, createAdminChallenge);
  *         name: status
  *         schema:
  *           type: string
- *           enum: [all, active, upcoming, past, ended]
+ *           enum: [all, active, upcoming, active_or_upcoming, open, past, ended]
  *           default: all
- *         description: Filter by challenge schedule status
+ *         description: Filter by challenge schedule status (`active_or_upcoming` returns all challenges eligible to be featured)
+ *       - in: query
+ *         name: featured
+ *         schema:
+ *           type: string
+ *           enum: [all, true, false]
+ *           default: all
+ *         description: Optional filter by admin-featured flag
  *       - in: query
  *         name: region
  *         schema:
@@ -193,6 +202,51 @@ router.get('/overview', requireAuth, getAdminChallengeOverview);
  *         description: Challenge not found
  */
 router.get('/:id', requireAuth, getAdminChallengeById);
+
+/**
+ * @openapi
+ * /admin/challenges/{id}/featured:
+ *   patch:
+ *     summary: Toggle featured state for a challenge (Admin)
+ *     description: >
+ *       Marks or unmarks a challenge as featured on the mobile Discover tab.
+ *       Only active or upcoming challenges (`endAt > now`) can be set to `isFeatured: true`.
+ *       Unfeaturing (`isFeatured: false`) is allowed for any challenge.
+ *     tags: [Admin Challenges]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *           format: uuid
+ *         description: Challenge UUID
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [isFeatured]
+ *             properties:
+ *               isFeatured:
+ *                 type: boolean
+ *                 example: true
+ *     responses:
+ *       200:
+ *         description: Featured state updated
+ *       400:
+ *         description: Invalid payload or attempt to feature an ended challenge
+ *       401:
+ *         description: Missing or invalid bearer token
+ *       403:
+ *         description: Administrator access required
+ *       404:
+ *         description: Challenge not found
+ */
+router.patch('/:id/featured', requireAuth, updateAdminChallengeFeatured);
 
 /**
  * @openapi

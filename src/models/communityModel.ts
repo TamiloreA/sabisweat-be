@@ -147,6 +147,8 @@ export interface ClubDetail {
   profileImageUrl: string;
   theme: string;
   isOfficial?: boolean;
+  isFeatured?: boolean;
+  featuredAt?: string | null;
   status: string;
   membersCount: number;
   joinStatus: 'joined' | 'pending' | 'none';
@@ -226,6 +228,7 @@ export interface CreateClubInput {
   profileImageBase64?: string;
   isPrivate?: boolean;
   isOfficial?: boolean;
+  isFeatured?: boolean;
   theme?: string;
 }
 

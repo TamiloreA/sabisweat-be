@@ -7,6 +7,7 @@
  * - GET /admin/clubs/reports
  * - GET /admin/clubs/:id
  * - PATCH /admin/clubs/:id/status
+ * - PATCH /admin/clubs/:id/featured
  */
 
 import { Router } from 'express';
@@ -17,6 +18,7 @@ import {
   listAdminClubReports,
   getAdminClubById,
   updateAdminClubStatus,
+  updateAdminClubFeatured,
 } from '../controllers/adminClubController';
 
 const router = Router();
@@ -54,6 +56,13 @@ router.use(requireAuth, requireAdmin);
  *           type: string
  *           enum: [active, pending, declined]
  *         description: Optional filter by club approval status (`active` maps to DB `approved`, `declined` maps to DB `rejected`)
+ *       - in: query
+ *         name: featured
+ *         schema:
+ *           type: string
+ *           enum: [all, true, false]
+ *           default: all
+ *         description: Optional filter by admin-featured flag
  *       - in: query
  *         name: page
  *         schema:
@@ -254,5 +263,53 @@ router.get('/:id', getAdminClubById);
  *         description: Club not found
  */
 router.patch('/:id/status', updateAdminClubStatus);
+
+/**
+ * @openapi
+ * /admin/clubs/{id}/featured:
+ *   patch:
+ *     summary: Toggle featured state for a club (Admin)
+ *     description: >
+ *       Marks or unmarks a club as featured on the mobile Discover tab.
+ *       Only active (approved) clubs can be set to `isFeatured: true`.
+ *       Unfeaturing (`isFeatured: false`) is allowed for any club.
+ *     tags: [Admin Clubs]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Club UUID (or handle)
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [isFeatured]
+ *             properties:
+ *               isFeatured:
+ *                 type: boolean
+ *                 example: true
+ *     responses:
+ *       200:
+ *         description: Updated club details
+ *         content:
+ *           application/json:
+ *             schema:
+ *               $ref: '#/components/schemas/AdminClubDetail'
+ *       400:
+ *         description: Invalid payload or attempt to feature a non-active club
+ *       401:
+ *         description: Missing or invalid bearer token
+ *       403:
+ *         description: Administrator access required
+ *       404:
+ *         description: Club not found
+ */
+router.patch('/:id/featured', updateAdminClubFeatured);
 
 export default router;

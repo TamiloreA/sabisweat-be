@@ -76,6 +76,8 @@ export interface AdminClubItem {
   theme: string;
   isPrivate: boolean;
   isOfficial: boolean;
+  isFeatured: boolean;
+  featuredAt: string | null;
   memberCount: number;
   profileImageUrl: string | null;
   coverImageUrl: string | null;
@@ -91,6 +93,7 @@ export interface AdminClubDetail extends AdminClubItem {
 export interface AdminClubsSummary {
   totalClubs: number;
   officialClubs: number;
+  featuredClubs: number;
   reportedClubs: number;
 }
 
@@ -114,6 +117,7 @@ export interface AdminCreateClubInput {
   regions?: string[];
   isPrivate: boolean;
   isOfficial: boolean;
+  isFeatured?: boolean;
   theme: string;
   profileImageBase64?: string;
   heroImageBase64?: string;
@@ -164,18 +168,24 @@ function sanitizePostgrestSearch(raw: string): string {
 }
 
 async function fetchAdminClubsSummary(): Promise<AdminClubsSummary> {
-  const [totalRes, officialRes, reportsRes] = await Promise.all([
+  const [totalRes, officialRes, featuredRes, reportsRes] = await Promise.all([
     supabase.from(CLUBS_TABLE).select('*', { count: 'exact', head: true }),
     supabase
       .from(CLUBS_TABLE)
       .select('*', { count: 'exact', head: true })
       .eq('is_official', true),
+    supabase
+      .from(CLUBS_TABLE)
+      .select('*', { count: 'exact', head: true })
+      .eq('is_featured', true),
     supabase.from(CLUB_REPORTS_TABLE).select('club_id'),
   ]);
 
   const totalClubs = !totalRes.error && typeof totalRes.count === 'number' ? totalRes.count : 0;
   const officialClubs =
     !officialRes.error && typeof officialRes.count === 'number' ? officialRes.count : 0;
+  const featuredClubs =
+    !featuredRes.error && typeof featuredRes.count === 'number' ? featuredRes.count : 0;
 
   let reportedClubs = 0;
   if (!reportsRes.error && Array.isArray(reportsRes.data)) {
@@ -184,7 +194,7 @@ async function fetchAdminClubsSummary(): Promise<AdminClubsSummary> {
     ).size;
   }
 
-  return { totalClubs, officialClubs, reportedClubs };
+  return { totalClubs, officialClubs, featuredClubs, reportedClubs };
 }
 
 /**
@@ -196,6 +206,7 @@ export async function listAdminClubs(params: {
   search?: string;
   locationScope?: ClubLocationScope;
   status?: AdminClubStatus;
+  featured?: boolean;
   page?: number;
   size?: number;
 }): Promise<AdminClubsListResponse> {
@@ -214,6 +225,10 @@ export async function listAdminClubs(params: {
 
   if (params.status) {
     query = query.eq('status', adminStatusToDbStatus(params.status));
+  }
+
+  if (params.featured !== undefined) {
+    query = query.eq('is_featured', params.featured);
   }
 
   if (params.search && params.search.trim()) {
@@ -271,6 +286,8 @@ export async function listAdminClubs(params: {
     theme: club.theme || 'green',
     isPrivate: Boolean(club.is_private),
     isOfficial: Boolean(club.is_official),
+    isFeatured: Boolean(club.is_featured),
+    featuredAt: club.featured_at ?? null,
     memberCount: memberCounts.get(club.id) ?? 0,
     profileImageUrl: normalizeImageUrl(club.profile_image_url),
     coverImageUrl: normalizeImageUrl(club.cover_image_url),
@@ -364,6 +381,8 @@ async function buildAdminClubDetail(club: any): Promise<AdminClubDetail> {
     theme: club.theme || 'green',
     isPrivate: Boolean(club.is_private),
     isOfficial: Boolean(club.is_official),
+    isFeatured: Boolean(club.is_featured),
+    featuredAt: club.featured_at ?? null,
     memberCount,
     profileImageUrl: normalizeImageUrl(club.profile_image_url),
     coverImageUrl: normalizeImageUrl(club.cover_image_url),
@@ -403,6 +422,7 @@ export async function updateAdminClubStatus(
     status: dbStatus,
     approved_at: dbStatus === 'approved' ? new Date().toISOString() : null,
     decline_reason: dbStatus === 'rejected' ? (input.reason ?? null) : null,
+    ...(dbStatus === 'rejected' ? { is_featured: false, featured_at: null } : {}),
   };
 
   let { data: updated, error } = await supabase
@@ -412,9 +432,18 @@ export async function updateAdminClubStatus(
     .select('*')
     .maybeSingle();
 
-  // Safe fallback if migration 044 (decline_reason) has not been executed yet
-  if (error && error.message?.includes('decline_reason')) {
-    delete patch.decline_reason;
+  // Safe fallback if migration 044 (decline_reason) or 046 (is_featured) has not been executed yet
+  if (
+    error &&
+    (error.message?.includes('decline_reason') ||
+      error.message?.includes('is_featured') ||
+      error.message?.includes('featured_at'))
+  ) {
+    if (error.message?.includes('decline_reason')) delete patch.decline_reason;
+    if (error.message?.includes('is_featured') || error.message?.includes('featured_at')) {
+      delete patch.is_featured;
+      delete patch.featured_at;
+    }
     const retry = await supabase
       .from(CLUBS_TABLE)
       .update(patch)
@@ -433,6 +462,43 @@ export async function updateAdminClubStatus(
   // Reflect submitted reason in response even if decline_reason column fallback was triggered
   if (dbStatus === 'rejected' && updated.decline_reason === undefined) {
     updated.decline_reason = input.reason ?? null;
+  }
+
+  return buildAdminClubDetail(updated);
+}
+
+/**
+ * PATCH /admin/clubs/:id/featured
+ * Marks or unmarks a club as featured on the mobile Discover tab.
+ * Only active (DB 'approved') clubs can be set to isFeatured: true.
+ */
+export async function updateAdminClubFeatured(
+  clubIdOrHandle: string,
+  input: { isFeatured: boolean }
+): Promise<AdminClubDetail> {
+  const existing = await resolveClubRowByIdOrHandle(clubIdOrHandle);
+  if (!existing) {
+    throw { status: 404, message: 'Club not found' };
+  }
+
+  if (input.isFeatured && dbStatusToAdminStatus(existing.status) !== 'active') {
+    throw { status: 400, message: 'Only active (approved) clubs can be featured' };
+  }
+
+  const nowIso = new Date().toISOString();
+  const { data: updated, error } = await supabase
+    .from(CLUBS_TABLE)
+    .update({
+      is_featured: input.isFeatured,
+      featured_at: input.isFeatured ? nowIso : null,
+    })
+    .eq('id', existing.id)
+    .select('*')
+    .maybeSingle();
+
+  if (error) throw error;
+  if (!updated) {
+    throw { status: 404, message: 'Club not found' };
   }
 
   return buildAdminClubDetail(updated);
@@ -475,6 +541,7 @@ export async function createAdminClub(
       regions: input.locationScope === 'global' ? [] : (input.regions ?? []),
       isPrivate: input.isPrivate,
       isOfficial: input.isOfficial,
+      isFeatured: input.isFeatured,
       theme: input.theme,
       profileImageBase64: input.profileImageBase64,
       heroImageBase64: input.heroImageBase64,
@@ -483,6 +550,7 @@ export async function createAdminClub(
     {
       approveImmediately: true,
       allowOfficial: true,
+      allowFeatured: true,
     }
   );
 
@@ -500,6 +568,8 @@ export async function createAdminClub(
     theme: created.theme,
     isPrivate: Boolean(created.isPrivate),
     isOfficial: Boolean(created.isOfficial),
+    isFeatured: Boolean(created.isFeatured),
+    featuredAt: created.featuredAt ?? null,
     memberCount: created.membersCount ?? 1,
     profileImageUrl: normalizeImageUrl(created.profileImageUrl),
     coverImageUrl: normalizeImageUrl(created.coverImageUrl),

@@ -533,6 +533,8 @@ function mapChallengeRow(
     host,
     coHosts,
     isOfficial: Boolean(row.is_official),
+    isFeatured: Boolean(row.is_featured),
+    featuredAt: row.featured_at ?? null,
     creatorType,
     hasPrizeDraw: Boolean(row.has_prize_draw),
     prizeAmount: row.prize_amount != null ? Number(row.prize_amount) : undefined,
@@ -712,8 +714,17 @@ export async function getAvailableChallenges(
   // 3. Filter out joined challenges, then sort by geographic relevance
   const available = challenges.filter((c) => !joinedIds.has(c.id));
 
-  // Apply geographic priority ranking
+  // Apply admin-featured priority first, then geographic priority ranking
   available.sort((a, b) => {
+    const aFeatured = Boolean(a.is_featured);
+    const bFeatured = Boolean(b.is_featured);
+    if (aFeatured !== bFeatured) return aFeatured ? -1 : 1;
+    if (aFeatured && bFeatured) {
+      const aFeaturedAt = a.featured_at ? new Date(a.featured_at).getTime() : 0;
+      const bFeaturedAt = b.featured_at ? new Date(b.featured_at).getTime() : 0;
+      if (aFeaturedAt !== bFeaturedAt) return bFeaturedAt - aFeaturedAt;
+    }
+
     const aPriority = getGeoPriority(filters?.country, filters?.region, {
       isOfficial: a.is_official,
       country: a.country,
@@ -1544,6 +1555,8 @@ export async function createChallenge(
     host_club_id: hostClubId,
     co_host_club_id: input.coHostClubId ?? null,
     is_official: Boolean(input.isOfficial),
+    is_featured: Boolean(input.isFeatured),
+    featured_at: input.isFeatured ? new Date().toISOString() : null,
     creator_type: input.creatorType === 'sabi_sweat' ? 'sabi_sweat' : 'club',
     has_prize_draw: Boolean(input.hasPrizeDraw),
     prize_amount: input.prizeAmount ?? 0,
@@ -1565,7 +1578,14 @@ export async function createChallenge(
     .select()
     .single();
 
-  if (insertError && (insertError.message?.includes('hero_image_base64') || insertError.message?.includes('reward_id') || insertError.message?.includes('creator_type'))) {
+  if (
+    insertError &&
+    (insertError.message?.includes('hero_image_base64') ||
+      insertError.message?.includes('reward_id') ||
+      insertError.message?.includes('creator_type') ||
+      insertError.message?.includes('is_featured') ||
+      insertError.message?.includes('featured_at'))
+  ) {
     if (insertError.message?.includes('hero_image_base64')) {
       delete rowToInsert.hero_image_base64;
     }
@@ -1574,6 +1594,10 @@ export async function createChallenge(
     }
     if (insertError.message?.includes('creator_type')) {
       delete rowToInsert.creator_type;
+    }
+    if (insertError.message?.includes('is_featured') || insertError.message?.includes('featured_at')) {
+      delete rowToInsert.is_featured;
+      delete rowToInsert.featured_at;
     }
     const retry = await supabase
       .from(CHALLENGES_TABLE)

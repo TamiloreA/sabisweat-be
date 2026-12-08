@@ -32,6 +32,7 @@ export interface CreateChallengeInput {
   hostClubId?: string;
   coHostClubId?: string;
   isOfficial?: boolean;
+  isFeatured?: boolean;
   creatorType?: ChallengeCreatorType;
   hasPrizeDraw?: boolean;
   prizeAmount?: number;
@@ -66,6 +67,8 @@ export interface ChallengeRow {
   host_club_id: string | null;
   co_host_club_id?: string | null;
   is_official?: boolean;
+  is_featured?: boolean;
+  featured_at?: string | null;
   creator_type?: ChallengeCreatorType | string | null;
   has_prize_draw?: boolean;
   prize_amount?: number | null;
@@ -170,6 +173,8 @@ export interface ChallengeResponse {
   host?: ChallengeHost;
   coHosts?: ChallengeHost[];
   isOfficial?: boolean;
+  isFeatured?: boolean;
+  featuredAt?: string | null;
   creatorType?: ChallengeCreatorType;
   hasPrizeDraw?: boolean;
   prizeAmount?: number;

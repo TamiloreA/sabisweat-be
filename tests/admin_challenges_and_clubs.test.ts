@@ -273,6 +273,8 @@ describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
           theme: 'green',
           isPrivate: false,
           isOfficial: true,
+          isFeatured: false,
+          featuredAt: null,
           memberCount: 42,
           profileImageUrl: 'https://cdn.test/p.jpg',
           coverImageUrl: 'https://cdn.test/c.jpg',
@@ -283,7 +285,7 @@ describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
       total: 1,
       page: 1,
       size: 20,
-      summary: { totalClubs: 15, officialClubs: 3, reportedClubs: 2 },
+      summary: { totalClubs: 15, officialClubs: 3, featuredClubs: 1, reportedClubs: 2 },
     });
 
     const req = { query: { search: 'lagos', status: 'active', page: '1', size: '20' } } as unknown as Request;
@@ -297,13 +299,19 @@ describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
       search: 'lagos',
       locationScope: undefined,
       status: 'active',
+      featured: undefined,
       page: 1,
       size: 20,
     });
     expect(getBody().data[0].locationScope).toBe('multiple');
     expect(getBody().data[0].status).toBe('active');
     expect(getBody().data[0].memberCount).toBe(42);
-    expect(getBody().summary).toEqual({ totalClubs: 15, officialClubs: 3, reportedClubs: 2 });
+    expect(getBody().summary).toEqual({
+      totalClubs: 15,
+      officialClubs: 3,
+      featuredClubs: 1,
+      reportedClubs: 2,
+    });
   });
 
   it('GET /admin/clubs rejects invalid locationScope or invalid status with 400', async () => {
@@ -408,6 +416,8 @@ describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
       theme: 'green',
       isPrivate: false,
       isOfficial: false,
+      isFeatured: false,
+      featuredAt: null,
       memberCount: 7,
       profileImageUrl: 'https://cdn.test/p.jpg',
       coverImageUrl: null,
@@ -589,7 +599,7 @@ describe('Admin Clubs Management Endpoints (/admin/clubs)', () => {
         heroImageBase64: SAMPLE_PNG_DATA_URL,
       }),
       expect.objectContaining({ id: 'admin-1' }),
-      { approveImmediately: true, allowOfficial: true }
+      { approveImmediately: true, allowOfficial: true, allowFeatured: true }
     );
     expect(getBody().data.isOfficial).toBe(true);
     expect(getBody().data.status).toBe('active');
@@ -785,5 +795,335 @@ describe('Official Sabi Sweat challenge host logo resolution', () => {
         creatorType: 'club',
       })
     ).toBeUndefined();
+  });
+});
+
+describe('Featured Challenges & Featured Clubs (2.5)', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('PATCH /admin/challenges/:id/featured features an active/upcoming challenge', async () => {
+    const futureEnd = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    const startAt = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    let capturedPatch: any = null;
+
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'challenges') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({
+                data: {
+                  id: 'ch-active',
+                  title: 'Lagos 10K Sprint',
+                  start_at: startAt,
+                  end_at: futureEnd,
+                  is_featured: false,
+                  featured_at: null,
+                },
+                error: null,
+              }),
+            }),
+          }),
+          update: jest.fn().mockImplementation((patch: any) => {
+            capturedPatch = patch;
+            return {
+              eq: jest.fn().mockReturnValue({
+                select: jest.fn().mockReturnValue({
+                  maybeSingle: jest.fn().mockResolvedValue({
+                    data: {
+                      id: 'ch-active',
+                      title: 'Lagos 10K Sprint',
+                      start_at: startAt,
+                      end_at: futureEnd,
+                      is_featured: patch.is_featured,
+                      featured_at: patch.featured_at,
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+            };
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const req = {
+      params: { id: 'ch-active' },
+      body: { isFeatured: true },
+    } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+
+    await adminChallengeController.updateAdminChallengeFeatured(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(capturedPatch.is_featured).toBe(true);
+    expect(typeof capturedPatch.featured_at).toBe('string');
+    expect(getBody().success).toBe(true);
+    expect(getBody().data).toMatchObject({
+      id: 'ch-active',
+      title: 'Lagos 10K Sprint',
+      isFeatured: true,
+    });
+  });
+
+  it('PATCH /admin/challenges/:id/featured rejects featuring an ended challenge with 400', async () => {
+    const pastStart = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+    const pastEnd = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+
+    jest.spyOn(supabase, 'from').mockImplementation(() => ({
+      select: jest.fn().mockReturnValue({
+        eq: jest.fn().mockReturnValue({
+          maybeSingle: jest.fn().mockResolvedValue({
+            data: {
+              id: 'ch-ended',
+              title: 'Past Challenge',
+              start_at: pastStart,
+              end_at: pastEnd,
+              is_featured: false,
+            },
+            error: null,
+          }),
+        }),
+      }),
+    }) as any);
+
+    const req = {
+      params: { id: 'ch-ended' },
+      body: { isFeatured: true },
+    } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+
+    await adminChallengeController.updateAdminChallengeFeatured(req, res, jest.fn());
+
+    expect(getStatus()).toBe(400);
+    expect(getBody().message).toContain('Only active or upcoming challenges can be featured');
+  });
+
+  it('PATCH /admin/challenges/:id/featured allows unfeaturing an ended challenge', async () => {
+    const pastStart = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString();
+    const pastEnd = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+
+    jest.spyOn(supabase, 'from').mockImplementation(() => ({
+      select: jest.fn().mockReturnValue({
+        eq: jest.fn().mockReturnValue({
+          maybeSingle: jest.fn().mockResolvedValue({
+            data: {
+              id: 'ch-ended',
+              title: 'Past Challenge',
+              start_at: pastStart,
+              end_at: pastEnd,
+              is_featured: true,
+              featured_at: pastStart,
+            },
+            error: null,
+          }),
+        }),
+      }),
+      update: jest.fn().mockImplementation((patch: any) => ({
+        eq: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnValue({
+            maybeSingle: jest.fn().mockResolvedValue({
+              data: {
+                id: 'ch-ended',
+                title: 'Past Challenge',
+                start_at: pastStart,
+                end_at: pastEnd,
+                is_featured: patch.is_featured,
+                featured_at: patch.featured_at,
+              },
+              error: null,
+            }),
+          }),
+        }),
+      })),
+    }) as any);
+
+    const req = {
+      params: { id: 'ch-ended' },
+      body: { isFeatured: false },
+    } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+
+    await adminChallengeController.updateAdminChallengeFeatured(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(getBody().data.isFeatured).toBe(false);
+    expect(getBody().data.featuredAt).toBeNull();
+  });
+
+  it('PATCH /admin/challenges/:id/featured rejects non-boolean isFeatured with 400', async () => {
+    const req = {
+      params: { id: 'ch-1' },
+      body: { isFeatured: 'yes' },
+    } as unknown as Request;
+    const { res, getStatus } = createMockRes();
+
+    await adminChallengeController.updateAdminChallengeFeatured(req, res, jest.fn());
+    expect(getStatus()).toBe(400);
+  });
+
+  it('GET /admin/challenges/overview supports status=active_or_upcoming and featured=true filters', async () => {
+    const gteSpy = jest.fn().mockReturnThis();
+    const eqSpy = jest.fn().mockReturnThis();
+    const queryChain: any = {
+      gte: gteSpy,
+      eq: eqSpy,
+      order: jest.fn().mockReturnThis(),
+      range: jest.fn().mockResolvedValue({
+        data: [
+          {
+            id: 'ch-feat',
+            title: 'Featured Sprint',
+            start_at: '2026-12-10T00:00:00.000Z',
+            end_at: '2026-12-20T00:00:00.000Z',
+            is_official: true,
+            is_featured: true,
+            featured_at: '2026-12-08T12:00:00.000Z',
+            creator_type: 'sabi_sweat',
+          },
+        ],
+        count: 1,
+        error: null,
+      }),
+    };
+
+    jest.spyOn(supabase, 'from').mockReturnValue({
+      select: jest.fn().mockReturnValue(queryChain),
+    } as any);
+
+    const req = {
+      query: { status: 'active_or_upcoming', featured: 'true', page: '1', size: '20' },
+    } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+
+    await adminChallengeController.getAdminChallengeOverview(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(gteSpy).toHaveBeenCalledWith('end_at', expect.any(String));
+    expect(eqSpy).toHaveBeenCalledWith('is_featured', true);
+    expect(getBody().challenges[0].isFeatured).toBe(true);
+    expect(getBody().challenges[0].featuredAt).toBe('2026-12-08T12:00:00.000Z');
+  });
+
+  it('GET /admin/challenges/overview rejects invalid featured filter with 400', async () => {
+    const req = { query: { featured: 'maybe' } } as unknown as Request;
+    const { res, getStatus } = createMockRes();
+    await adminChallengeController.getAdminChallengeOverview(req, res, jest.fn());
+    expect(getStatus()).toBe(400);
+  });
+
+  it('PATCH /admin/clubs/:id/featured features an active (approved) club', async () => {
+    const clubUuid = '11111111-1111-4111-8111-111111111111';
+    const clubRow = {
+      id: clubUuid,
+      name: 'The Movers',
+      tag: 'themovers',
+      description: 'Daily walkers',
+      location_scope: 'global',
+      location_text: 'Global',
+      theme: 'green',
+      is_private: false,
+      is_official: true,
+      is_featured: false,
+      featured_at: null,
+      status: 'approved',
+      created_at: '2026-11-01T00:00:00.000Z',
+      created_by: null,
+    };
+
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'clubs') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({ data: clubRow, error: null }),
+            }),
+          }),
+          update: jest.fn().mockImplementation((patch: any) => ({
+            eq: jest.fn().mockReturnValue({
+              select: jest.fn().mockReturnValue({
+                maybeSingle: jest.fn().mockResolvedValue({
+                  data: {
+                    ...clubRow,
+                    is_featured: patch.is_featured,
+                    featured_at: patch.featured_at,
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+          })),
+        } as any;
+      }
+      if (table === 'club_members') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockResolvedValue({ count: 42, error: null }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const req = {
+      params: { id: clubUuid },
+      body: { isFeatured: true },
+    } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+
+    await adminClubController.updateAdminClubFeatured(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(getBody().isFeatured).toBe(true);
+    expect(typeof getBody().featuredAt).toBe('string');
+    expect(getBody().memberCount).toBe(42);
+  });
+
+  it('PATCH /admin/clubs/:id/featured rejects featuring a pending club with 400', async () => {
+    const clubUuid = '22222222-2222-4222-8222-222222222222';
+    jest.spyOn(supabase, 'from').mockReturnValue({
+      select: jest.fn().mockReturnValue({
+        eq: jest.fn().mockReturnValue({
+          maybeSingle: jest.fn().mockResolvedValue({
+            data: { id: clubUuid, name: 'Pending Club', status: 'pending' },
+            error: null,
+          }),
+        }),
+      }),
+    } as any);
+
+    const req = {
+      params: { id: clubUuid },
+      body: { isFeatured: true },
+    } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+
+    await adminClubController.updateAdminClubFeatured(req, res, jest.fn());
+
+    expect(getStatus()).toBe(400);
+    expect(getBody().message).toContain('Only active (approved) clubs can be featured');
+  });
+
+  it('PATCH /admin/clubs/:id/featured rejects non-boolean isFeatured with 400', async () => {
+    const req = {
+      params: { id: 'club-1' },
+      body: { isFeatured: 'true' },
+    } as unknown as Request;
+    const { res, getStatus } = createMockRes();
+
+    await adminClubController.updateAdminClubFeatured(req, res, jest.fn());
+    expect(getStatus()).toBe(400);
+  });
+
+  it('GET /admin/clubs rejects invalid featured filter with 400', async () => {
+    const req = { query: { featured: 'yes' } } as unknown as Request;
+    const { res, getStatus } = createMockRes();
+
+    await adminClubController.listAdminClubs(req, res, jest.fn());
+    expect(getStatus()).toBe(400);
   });
 });
