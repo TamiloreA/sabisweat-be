@@ -159,7 +159,8 @@ function resolvePollClosedState(row: any): {
   const pastEnd = !Number.isNaN(endsMs) && endsMs <= Date.now();
   const explicitClosed =
     String(row?.status ?? '').toLowerCase() === 'closed' ||
-    String(row?.tag ?? '').toLowerCase() === 'poll_closed';
+    String(row?.tag ?? '').toLowerCase() === 'poll_closed' ||
+    String(row?.subtitle ?? '').trim().toLowerCase() === '[closed]';
 
   if (explicitClosed || pastEnd) {
     const closedIso = rawEndsAt || new Date(0).toISOString();
@@ -384,7 +385,6 @@ export async function createNews(input: CreateNewsInput): Promise<NewsItem> {
     subtitle: input.subtitle ?? '',
     description: input.description ?? '',
     image_url: input.imageUrl ?? null,
-    tag: input.tag ?? 'general',
     kind,
   };
 
@@ -695,7 +695,7 @@ export async function closePublicOfficialPoll(id: string): Promise<PublicPollIte
   if (isMissingColumnError(updateError)) {
     const fallback = await supabase
       .from(NEWS_TABLE)
-      .update({ tag: 'poll_closed' })
+      .update({ subtitle: '[closed]' })
       .eq('id', id)
       .select('*')
       .single();
