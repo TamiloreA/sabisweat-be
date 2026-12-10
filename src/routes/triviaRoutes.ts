@@ -540,5 +540,7 @@ router.patch('/admin/rounds/:id', triviaController.updateAdminRound);
  *         description: Trivia round not found
  */
 router.delete('/admin/rounds/:id', triviaController.deleteAdminRound);
+router.delete('/admin/rounds/:id/participants/:userId', triviaController.removeAdminRoundParticipant);
+router.delete('/admin/participants/:userId', triviaController.removeAdminParticipant);
 
 export default router;

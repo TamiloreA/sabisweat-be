@@ -1,4 +1,5 @@
 import { supabase } from '../config/database';
+import { isExcludedFromTriviaLeaderboard } from '../utils/officialAuthors';
 import {
   AdminCreateTriviaQuestionInput,
   AdminCreateTriviaRoundInput,
@@ -151,11 +152,15 @@ async function fetchProfilesMap(userIds: string[]): Promise<Map<string, any>> {
 
   const { data, error } = await supabase
     .from(PROFILES_TABLE)
-    .select('id, username, first_name, last_name, photo_url, photo_base64, avatar_id')
+    .select('id, email, username, first_name, last_name, photo_url, photo_base64, avatar_id')
     .in('id', uniqueIds);
 
   if (error) throw error;
   return new Map((data ?? []).map((p: any) => [p.id, p]));
+}
+
+function isUserExcludedFromLeaderboard(userId: string, profilesMap: Map<string, any>): boolean {
+  return isExcludedFromTriviaLeaderboard(profilesMap.get(userId));
 }
 
 function resolveUserState(
@@ -227,7 +232,7 @@ async function computeRankForUserInRound(
   roundId: string,
   userId: string,
   questionCount: number
-): Promise<{ rank: number; isJointRank: boolean; participantCount: number } | null> {
+): Promise<{ rank: number | null; isJointRank: boolean; participantCount: number }> {
   const { data: subs, error } = await supabase
     .from(SUBMISSIONS_TABLE)
     .select('user_id, score, points_earned, submitted_at')
@@ -235,20 +240,23 @@ async function computeRankForUserInRound(
     .eq('status', 'submitted');
 
   if (error) throw error;
-  const rows: RankableRow[] = (subs ?? []).map((s: any) => ({
-    userId: s.user_id,
-    score: s.score ?? 0,
-    totalQuestions: questionCount,
-    points: s.points_earned ?? 0,
-    submittedAt: s.submitted_at,
-  }));
+  const submitted = subs ?? [];
+  const profilesMap = await fetchProfilesMap(submitted.map((s: any) => s.user_id));
+  const rows: RankableRow[] = submitted
+    .filter((s: any) => !isUserExcludedFromLeaderboard(s.user_id, profilesMap))
+    .map((s: any) => ({
+      userId: s.user_id,
+      score: s.score ?? 0,
+      totalQuestions: questionCount,
+      points: s.points_earned ?? 0,
+      submittedAt: s.submitted_at,
+    }));
 
   const ranked = computeStandardCompetitionRanks(rows);
   const mine = ranked.find((r) => r.userId === userId);
-  if (!mine) return null;
   return {
-    rank: mine.rank,
-    isJointRank: mine.isJointRank,
+    rank: mine?.rank ?? null,
+    isJointRank: mine?.isJointRank ?? false,
     participantCount: ranked.length,
   };
 }
@@ -300,10 +308,17 @@ export async function getTriviaOverview(
     questionCounts.set(q.round_id, (questionCounts.get(q.round_id) ?? 0) + 1);
   }
 
+  const allSubmittedUserIds = (submissionsRes.data ?? [])
+    .filter((s: any) => s.status === 'submitted')
+    .map((s: any) => s.user_id);
+  const profilesMap = await fetchProfilesMap(allSubmittedUserIds);
+
   const buildSummary = (row: any): TriviaRoundSummary => {
     const qCount = questionCounts.get(row.id) ?? 0;
     const roundSubs = (submissionsRes.data ?? []).filter((s: any) => s.round_id === row.id);
-    const submittedSubs = roundSubs.filter((s: any) => s.status === 'submitted');
+    const submittedSubs = roundSubs.filter(
+      (s: any) => s.status === 'submitted' && !isUserExcludedFromLeaderboard(s.user_id, profilesMap)
+    );
     const mine = userId ? roundSubs.find((s: any) => s.user_id === userId) ?? null : null;
 
     let rankInfo: { rank: number; isJointRank: boolean } | null = null;
@@ -372,7 +387,11 @@ export async function getTriviaRoundDetail(
   }));
 
   const allSubs = subsRes.data ?? [];
-  const submittedSubs = allSubs.filter((s: any) => s.status === 'submitted');
+  const rawSubmittedSubs = allSubs.filter((s: any) => s.status === 'submitted');
+  const detailProfilesMap = await fetchProfilesMap(rawSubmittedSubs.map((s: any) => s.user_id));
+  const submittedSubs = rawSubmittedSubs.filter(
+    (s: any) => !isUserExcludedFromLeaderboard(s.user_id, detailProfilesMap)
+  );
   const mine = userId ? allSubs.find((s: any) => s.user_id === userId) ?? null : null;
 
   let rankInfo: { rank: number; isJointRank: boolean } | null = null;
@@ -635,13 +654,7 @@ export async function getTriviaResults(
   }
 
   const rankResult = await computeRankForUserInRound(roundId, userId, questions.length);
-  const { count: participantCountRes } = await supabase
-    .from(SUBMISSIONS_TABLE)
-    .select('*', { count: 'exact', head: true })
-    .eq('round_id', roundId)
-    .eq('status', 'submitted');
-
-  const participantCount = rankResult?.participantCount ?? participantCountRes ?? 0;
+  const participantCount = rankResult.participantCount;
   const userAnswers = userSub?.answers && typeof userSub.answers === 'object' ? userSub.answers : {};
 
   const review: TriviaQuestionRevealed[] = questions.map((q: any) => {
@@ -675,14 +688,16 @@ export async function getTriviaResults(
       participantCount,
       userSub,
       now,
-      rankResult ? { rank: rankResult.rank, isJointRank: rankResult.isJointRank } : null
+      rankResult.rank !== null
+        ? { rank: rankResult.rank, isJointRank: rankResult.isJointRank }
+        : null
     ),
     isLocked: false,
     score,
     totalQuestions: questions.length,
     pointsEarned,
-    rank: rankResult?.rank ?? null,
-    isJointRank: rankResult?.isJointRank ?? false,
+    rank: rankResult.rank,
+    isJointRank: rankResult.isJointRank,
     participantCount,
     review,
   };
@@ -811,8 +826,11 @@ export async function getTriviaLeaderboard(
       }
     }
 
-    const ranked = computeStandardCompetitionRanks(Array.from(totalsByUser.values()));
-    const profilesMap = await fetchProfilesMap(ranked.map((r) => r.userId));
+    const profilesMap = await fetchProfilesMap(Array.from(totalsByUser.keys()));
+    const eligibleTotals = Array.from(totalsByUser.values()).filter(
+      (row) => !isUserExcludedFromLeaderboard(row.userId, profilesMap)
+    );
+    const ranked = computeStandardCompetitionRanks(eligibleTotals);
 
     const standings: TriviaStandingEntry[] = ranked.map((r) => {
       const profile = profilesMap.get(r.userId);
@@ -907,16 +925,23 @@ export async function getTriviaLeaderboard(
   }
 
   const closed = isRoundClosed(round, now);
-  const { count: participantCountRes } = await supabase
-    .from(SUBMISSIONS_TABLE)
-    .select('*', { count: 'exact', head: true })
-    .eq('round_id', round.id)
-    .eq('status', 'submitted');
-
   const monthlyWeekNumber = resolveMonthlyWeekNumber(round.starts_at) ?? round.week_number ?? null;
   const weekLabel = formatMonthlyWeekLabel(round.starts_at, round.week_label);
 
   if (!closed) {
+    const { data: lockedSubs, error: lockedSubsErr } = await supabase
+      .from(SUBMISSIONS_TABLE)
+      .select('user_id')
+      .eq('round_id', round.id)
+      .eq('status', 'submitted');
+
+    if (lockedSubsErr) throw lockedSubsErr;
+    const lockedUserIds = (lockedSubs ?? []).map((s: any) => s.user_id);
+    const lockedProfilesMap = await fetchProfilesMap(lockedUserIds);
+    const eligibleCount = lockedUserIds.filter(
+      (uid: string) => !isUserExcludedFromLeaderboard(uid, lockedProfilesMap)
+    ).length;
+
     return {
       scope: 'week',
       roundId: round.id,
@@ -924,7 +949,7 @@ export async function getTriviaLeaderboard(
       weekNumber: monthlyWeekNumber,
       isLocked: true,
       closesAt: round.closes_at,
-      participantCount: participantCountRes ?? 0,
+      participantCount: eligibleCount,
       pointsPerQuestion: round.points_per_question ?? 20,
       currentUserEntry: null,
       standings: [],
@@ -946,17 +971,19 @@ export async function getTriviaLeaderboard(
   if (subsRes.error) throw subsRes.error;
   const totalQuestions = qCountRes.count ?? 0;
 
+  const submittedRows = subsRes.data ?? [];
+  const profilesMap = await fetchProfilesMap(submittedRows.map((s: any) => s.user_id));
   const ranked = computeStandardCompetitionRanks(
-    (subsRes.data ?? []).map((s: any) => ({
-      userId: s.user_id,
-      score: s.score ?? 0,
-      totalQuestions,
-      points: s.points_earned ?? 0,
-      submittedAt: s.submitted_at,
-    }))
+    submittedRows
+      .filter((s: any) => !isUserExcludedFromLeaderboard(s.user_id, profilesMap))
+      .map((s: any) => ({
+        userId: s.user_id,
+        score: s.score ?? 0,
+        totalQuestions,
+        points: s.points_earned ?? 0,
+        submittedAt: s.submitted_at,
+      }))
   );
-
-  const profilesMap = await fetchProfilesMap(ranked.map((r) => r.userId));
   const standings: TriviaStandingEntry[] = ranked.map((r) => {
     const profile = profilesMap.get(r.userId);
     const isCurrentUser = Boolean(userId && r.userId === userId);
@@ -1532,4 +1559,67 @@ export async function deleteAdminTriviaRound(roundId: string) {
   if (error) throw error;
   if (!data) throw { status: 404, message: 'Trivia round not found' };
   return { id: roundId, deleted: true };
+}
+
+export async function removeAdminTriviaRoundParticipant(roundId: string, userId: string) {
+  const trimmedRoundId = typeof roundId === 'string' ? roundId.trim() : '';
+  const trimmedUserId = typeof userId === 'string' ? userId.trim() : '';
+
+  if (!trimmedRoundId || !trimmedUserId) {
+    throw { status: 400, message: 'roundId and userId are required' };
+  }
+
+  const { data: round, error: roundErr } = await supabase
+    .from(ROUNDS_TABLE)
+    .select('id')
+    .eq('id', trimmedRoundId)
+    .maybeSingle();
+
+  if (roundErr) throw roundErr;
+  if (!round) {
+    throw { status: 404, message: 'Trivia round not found' };
+  }
+
+  const { data: deleted, error: delErr } = await supabase
+    .from(SUBMISSIONS_TABLE)
+    .delete()
+    .eq('round_id', trimmedRoundId)
+    .eq('user_id', trimmedUserId)
+    .select('id');
+
+  if (delErr) throw delErr;
+  if (!deleted || deleted.length === 0) {
+    throw { status: 404, message: 'Participant submission not found for this round' };
+  }
+
+  return {
+    roundId: trimmedRoundId,
+    userId: trimmedUserId,
+    deleted: true,
+    deletedCount: deleted.length,
+  };
+}
+
+export async function removeAdminTriviaParticipantAllRounds(userId: string) {
+  const trimmedUserId = typeof userId === 'string' ? userId.trim() : '';
+
+  if (!trimmedUserId) {
+    throw { status: 400, message: 'userId is required' };
+  }
+
+  const { data: deleted, error: delErr } = await supabase
+    .from(SUBMISSIONS_TABLE)
+    .delete()
+    .eq('user_id', trimmedUserId)
+    .select('id, round_id');
+
+  if (delErr) throw delErr;
+  const rows = deleted ?? [];
+
+  return {
+    userId: trimmedUserId,
+    deleted: true,
+    deletedCount: rows.length,
+    removedRoundIds: rows.map((r: any) => r.round_id).filter(Boolean),
+  };
 }

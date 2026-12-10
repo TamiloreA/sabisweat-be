@@ -188,3 +188,32 @@ export const deleteAdminRound = async (req: Request, res: Response, next: NextFu
     handleKnownError(error, res, next);
   }
 };
+
+export const removeAdminRoundParticipant = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const data = await triviaService.removeAdminTriviaRoundParticipant(
+      req.params.id,
+      req.params.userId
+    );
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    handleKnownError(error, res, next);
+  }
+};
+
+export const removeAdminParticipant = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+) => {
+  try {
+    const data = await triviaService.removeAdminTriviaParticipantAllRounds(req.params.userId);
+    res.status(200).json({ success: true, data });
+  } catch (error) {
+    handleKnownError(error, res, next);
+  }
+};

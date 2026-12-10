@@ -17,6 +17,8 @@ router.get('/rounds/:id', triviaController.getAdminRoundById);
 router.patch('/rounds/:id', triviaController.updateAdminRound);
 router.delete('/rounds/:id', triviaController.deleteAdminRound);
 router.get('/rounds/:id/participants', triviaController.listAdminRoundParticipants);
+router.delete('/rounds/:id/participants/:userId', triviaController.removeAdminRoundParticipant);
+router.delete('/participants/:userId', triviaController.removeAdminParticipant);
 router.get('/questions', triviaController.listAdminQuestions);
 router.get('/leaderboard', optionalAuth, triviaController.getLeaderboard);
 
