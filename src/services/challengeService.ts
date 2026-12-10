@@ -1304,6 +1304,99 @@ export async function getLeaderboard(
   return { page, size, total, goalType, currentUser, data: entries };
 }
 
+export interface ChallengeParticipantItem {
+  userId: string;
+  displayName: string;
+  username: string | null;
+  photoUrl: string | null;
+  avatarId: string | null;
+  joinedAt: string | null;
+  isCurrentUser: boolean;
+}
+
+export interface ChallengeParticipantsResponse {
+  page: number;
+  size: number;
+  total: number;
+  data: ChallengeParticipantItem[];
+}
+
+/**
+ * GET /challenges/:id/participants
+ * Returns the plain roster of active participants (no ranks, no step counts).
+ * Works for upcoming (pre-start), live, and past challenges so users can see
+ * who has joined without exposing a pre-start leaderboard.
+ */
+export async function getChallengeParticipants(
+  challengeId: string,
+  page: number = 0,
+  size: number = 50,
+  currentUserId?: string
+): Promise<ChallengeParticipantsResponse> {
+  const { data: challenge, error: cError } = await supabase
+    .from(CHALLENGES_TABLE)
+    .select('id')
+    .eq('id', challengeId)
+    .maybeSingle();
+
+  if (cError) throw cError;
+  if (!challenge) {
+    throw { status: 404, message: 'Challenge not found' };
+  }
+
+  const { data: participants, error: pError } = await supabase
+    .from(PARTICIPANTS_TABLE)
+    .select('user_id, joined_at')
+    .eq('challenge_id', challengeId)
+    .is('left_at', null)
+    .order('joined_at', { ascending: false });
+
+  if (pError) throw pError;
+  if (!participants || participants.length === 0) {
+    return { page, size, total: 0, data: [] };
+  }
+
+  const ordered = [...participants].sort((a: any, b: any) => {
+    if (currentUserId) {
+      if (a.user_id === currentUserId && b.user_id !== currentUserId) return -1;
+      if (b.user_id === currentUserId && a.user_id !== currentUserId) return 1;
+    }
+    const aTime = a.joined_at ? new Date(a.joined_at).getTime() : 0;
+    const bTime = b.joined_at ? new Date(b.joined_at).getTime() : 0;
+    return bTime - aTime;
+  });
+
+  const total = ordered.length;
+  const start = page * size;
+  const pageSlice = ordered.slice(start, start + size);
+
+  const profileMap = await fetchProfilesMap(pageSlice.map((p: any) => p.user_id));
+
+  const data: ChallengeParticipantItem[] = pageSlice.map((p: any) => {
+    const profile = profileMap.get(p.user_id);
+    const fullName = [profile?.first_name, profile?.last_name]
+      .filter((v) => typeof v === 'string' && v.trim())
+      .join(' ')
+      .trim();
+    const username =
+      typeof profile?.username === 'string' && profile.username.trim()
+        ? profile.username.trim()
+        : null;
+
+    return {
+      userId: p.user_id,
+      displayName: fullName || username || 'Mover',
+      username,
+      photoUrl: profile?.photo_url || profile?.photo_base64 || null,
+      avatarId: profile?.avatar_id ?? null,
+      joinedAt: p.joined_at ?? null,
+      isCurrentUser: Boolean(currentUserId && p.user_id === currentUserId),
+    };
+  });
+
+  return { page, size, total, data };
+}
+
 /**
  * POST /challenges/:id/claim
  */

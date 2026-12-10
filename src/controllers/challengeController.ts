@@ -124,6 +124,27 @@ export const getLeaderboard = async (req: Request, res: Response, next: NextFunc
   }
 };
 
+export const getParticipants = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const page = Math.max(0, Number(req.query.page) || 0);
+    const size = Math.min(200, Math.max(1, Number(req.query.size) || 50));
+
+    const result = await challengeService.getChallengeParticipants(
+      req.params.id,
+      page,
+      size,
+      req.user?.id
+    );
+    res.status(200).json(result);
+  } catch (error: any) {
+    if (error.status) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+};
+
 export const claimReward = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const result = await challengeService.claimReward(req.params.id, req.user!.id);

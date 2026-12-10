@@ -15,6 +15,7 @@ import {
   joinChallenge,
   leaveChallenge,
   getLeaderboard,
+  getParticipants,
   claimReward,
   getCompletedChallenges,
   getQualifiedParticipants,
@@ -496,6 +497,7 @@ router.post('/:id/leave', requireAuth, leaveChallenge);
  *         description: Missing or invalid token
  */
 router.get('/:id/leaderboard', requireAuth, getLeaderboard);
+router.get('/:id/participants', requireAuth, getParticipants);
 
 /**
  * @openapi
