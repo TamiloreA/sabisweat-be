@@ -90,7 +90,9 @@ export async function registerDevice(
     }
   }
 
-  // 3. Upsert the device for the current user (unique on user_id, expo_push_token)
+  // 3. Upsert the device for the current user without violating either
+  //    (user_id, device_id) or (user_id, expo_push_token) unique constraints.
+  //    Multi-device accounts remain unaffected because each physical device has its own device_id.
   const payload = {
     user_id: userId,
     expo_push_token: token,
@@ -111,15 +113,121 @@ export async function registerDevice(
     updated_at: now,
   };
 
+  if (cleanDeviceId) {
+    const tableRef: any = supabase.from(TABLE_USER_DEVICES);
+    if (tableRef && typeof tableRef.select === 'function') {
+      const [byDeviceRes, byTokenRes] = await Promise.all([
+        supabase
+          .from(TABLE_USER_DEVICES)
+          .select('id, expo_push_token, device_id')
+          .eq('user_id', userId)
+          .eq('device_id', cleanDeviceId)
+          .maybeSingle(),
+        supabase
+          .from(TABLE_USER_DEVICES)
+          .select('id, expo_push_token, device_id')
+          .eq('user_id', userId)
+          .eq('expo_push_token', token)
+          .maybeSingle(),
+      ]);
+
+      const existingByDevice = !byDeviceRes.error ? byDeviceRes.data : null;
+      const existingByToken = !byTokenRes.error ? byTokenRes.data : null;
+
+      if (existingByDevice && existingByToken && existingByDevice.id !== existingByToken.id) {
+        // Release (user_id, device_id) on the older row before attaching device_id to existingByToken
+        await supabase
+          .from(TABLE_USER_DEVICES)
+          .update({
+            device_id: null,
+            is_active: false,
+            invalidated_at: now,
+            invalidation_reason: 'rotated_token_on_same_device',
+            updated_at: now,
+          })
+          .eq('id', existingByDevice.id);
+
+        const { data: updatedTokenRow, error: updateTokenErr } = await supabase
+          .from(TABLE_USER_DEVICES)
+          .update(payload)
+          .eq('id', existingByToken.id)
+          .select()
+          .single();
+
+        if (!updateTokenErr && updatedTokenRow) {
+          return updatedTokenRow as UserDeviceRow;
+        }
+        if (updateTokenErr) {
+          console.error('[deviceService] Failed to update existing token device row:', updateTokenErr);
+          throw { status: 500, message: updateTokenErr.message || 'Failed to register device' };
+        }
+      } else if (existingByDevice) {
+        // Same physical phone with same or rotated token: update the existing row in place
+        const { data: updatedDeviceRow, error: updateDeviceErr } = await supabase
+          .from(TABLE_USER_DEVICES)
+          .update(payload)
+          .eq('id', existingByDevice.id)
+          .select()
+          .single();
+
+        if (!updateDeviceErr && updatedDeviceRow) {
+          return updatedDeviceRow as UserDeviceRow;
+        }
+        if (updateDeviceErr) {
+          console.error('[deviceService] Failed to update existing device row:', updateDeviceErr);
+          throw { status: 500, message: updateDeviceErr.message || 'Failed to register device' };
+        }
+      } else if (existingByToken) {
+        const { data: updatedTokenRow, error: updateTokenErr } = await supabase
+          .from(TABLE_USER_DEVICES)
+          .update(payload)
+          .eq('id', existingByToken.id)
+          .select()
+          .single();
+
+        if (!updateTokenErr && updatedTokenRow) {
+          return updatedTokenRow as UserDeviceRow;
+        }
+        if (updateTokenErr) {
+          console.error('[deviceService] Failed to update existing token row:', updateTokenErr);
+          throw { status: 500, message: updateTokenErr.message || 'Failed to register device' };
+        }
+      }
+    }
+  }
+
   const { data, error } = await supabase
     .from(TABLE_USER_DEVICES)
     .upsert(payload, { onConflict: 'user_id,expo_push_token' })
     .select()
     .single();
 
-  if (error || !data) {
+  if (error) {
+    const isDeviceUniqueRace =
+      cleanDeviceId &&
+      (error.code === '23505' ||
+        String(error.message || '').includes('user_devices_user_id_device_id_key'));
+
+    if (isDeviceUniqueRace) {
+      const { data: recovered, error: recoveryErr } = await supabase
+        .from(TABLE_USER_DEVICES)
+        .update(payload)
+        .eq('user_id', userId)
+        .eq('device_id', cleanDeviceId)
+        .select()
+        .single();
+
+      if (!recoveryErr && recovered) {
+        return recovered as UserDeviceRow;
+      }
+    }
+
     console.error('[deviceService] Failed to upsert device:', error);
-    throw { status: 500, message: error?.message || 'Failed to register device' };
+    throw { status: 500, message: error.message || 'Failed to register device' };
+  }
+
+  if (!data) {
+    throw { status: 500, message: 'Failed to register device' };
   }
 
   return data as UserDeviceRow;
