@@ -559,7 +559,7 @@ export async function submitTriviaAnswers(
       submitted_at: now.toISOString(),
       score,
       points_earned: pointsEarned,
-      notify_on_results: Boolean(existingRes.data?.notify_on_results),
+      notify_on_results: true,
       updated_at: now.toISOString(),
     },
     { onConflict: 'round_id,user_id' }
@@ -573,7 +573,7 @@ export async function submitTriviaAnswers(
     roundId,
     answeredCount: questions.length,
     closesAt: round.closes_at,
-    notifyOnResults: Boolean(existingRes.data?.notify_on_results),
+    notifyOnResults: true,
   };
 }
 
