@@ -1054,25 +1054,15 @@ function validateAdminQuestions(questions: AdminCreateTriviaQuestionInput[]) {
   });
 }
 
+const FUTURE_SCHEDULE_GRACE_MS = 5 * 60 * 1000;
+
 export async function createAdminTriviaRound(
   input: AdminCreateTriviaRoundInput,
-  adminUserId?: string
+  adminUserId?: string,
+  now: Date = new Date()
 ) {
   if (!input.title || !input.title.trim()) {
     throw { status: 400, message: 'title is required' };
-  }
-  const closesDate = new Date(input.closesAt);
-  if (!input.closesAt || Number.isNaN(closesDate.getTime())) {
-    throw { status: 400, message: 'Valid closesAt ISO timestamp is required' };
-  }
-
-  const startsDate = input.startsAt ? new Date(input.startsAt) : new Date();
-  if (Number.isNaN(startsDate.getTime())) {
-    throw { status: 400, message: 'Invalid startsAt ISO timestamp' };
-  }
-
-  if (closesDate.getTime() <= startsDate.getTime()) {
-    throw { status: 400, message: 'closesAt must be after startsAt' };
   }
 
   const status = input.status || 'published';
@@ -1080,11 +1070,52 @@ export async function createAdminTriviaRound(
     throw { status: 400, message: "status must be one of 'draft', 'published', 'closed', or 'archived'" };
   }
 
+  const parsedStarts = input.startsAt ? new Date(input.startsAt) : null;
+  if (input.startsAt && (!parsedStarts || Number.isNaN(parsedStarts.getTime()))) {
+    throw { status: 400, message: 'Invalid startsAt ISO timestamp' };
+  }
+
+  const parsedCloses = input.closesAt ? new Date(input.closesAt) : null;
+  if (input.closesAt && (!parsedCloses || Number.isNaN(parsedCloses.getTime()))) {
+    throw { status: 400, message: 'Valid closesAt ISO timestamp is required' };
+  }
+
+  if (status !== 'published' && !parsedCloses) {
+    throw { status: 400, message: 'Valid closesAt ISO timestamp is required' };
+  }
+
   const validatedQuestions = validateAdminQuestions(input.questions);
-  const durationHours =
-    typeof input.durationHours === 'number' && input.durationHours > 0
-      ? Math.round(input.durationHours)
-      : Math.max(1, Math.round((closesDate.getTime() - startsDate.getTime()) / (1000 * 60 * 60)));
+
+  const isFutureScheduled =
+    Boolean(parsedStarts) && parsedStarts!.getTime() > now.getTime() + FUTURE_SCHEDULE_GRACE_MS;
+
+  let startsDate: Date;
+  let closesDate: Date;
+  let durationHours: number;
+
+  if (status === 'published' && !isFutureScheduled) {
+    // Immediate publish: start the participation window from the exact publish moment
+    durationHours =
+      typeof input.durationHours === 'number' && input.durationHours > 0
+        ? Math.round(input.durationHours)
+        : 24;
+    startsDate = new Date(now.getTime());
+    closesDate = new Date(now.getTime() + durationHours * 60 * 60 * 1000);
+  } else {
+    startsDate = parsedStarts ?? new Date(now.getTime());
+    durationHours =
+      typeof input.durationHours === 'number' && input.durationHours > 0
+        ? Math.round(input.durationHours)
+        : parsedCloses
+          ? Math.max(1, Math.round((parsedCloses.getTime() - startsDate.getTime()) / (1000 * 60 * 60)))
+          : 24;
+    closesDate =
+      parsedCloses ?? new Date(startsDate.getTime() + durationHours * 60 * 60 * 1000);
+  }
+
+  if (closesDate.getTime() <= startsDate.getTime()) {
+    throw { status: 400, message: 'closesAt must be after startsAt' };
+  }
 
   const startsIso = startsDate.toISOString();
   const autoWeekNumber = resolveMonthlyWeekNumber(startsIso);
@@ -1460,44 +1491,81 @@ export async function getAdminTriviaRoundById(roundId: string) {
 
 export async function updateAdminTriviaRound(
   roundId: string,
-  input: AdminUpdateTriviaRoundInput
+  input: AdminUpdateTriviaRoundInput,
+  now: Date = new Date()
 ) {
   const { data: existing, error: existingErr } = await supabase
     .from(ROUNDS_TABLE)
-    .select('id, starts_at, closes_at')
+    .select('id, status, starts_at, closes_at, duration_hours')
     .eq('id', roundId)
     .maybeSingle();
 
   if (existingErr) throw existingErr;
   if (!existing) throw { status: 404, message: 'Trivia round not found' };
 
-  const patch: Record<string, any> = { updated_at: new Date().toISOString() };
+  const patch: Record<string, any> = { updated_at: now.toISOString() };
 
   let nextStartsIso = existing.starts_at;
   let nextClosesIso = existing.closes_at;
 
-  if (typeof input.startsAt === 'string') {
-    const d = new Date(input.startsAt);
-    if (Number.isNaN(d.getTime())) {
-      throw { status: 400, message: 'Invalid startsAt ISO timestamp' };
-    }
-    nextStartsIso = d.toISOString();
+  const isPublishingNow =
+    existing.status !== 'published' && input.status === 'published';
+
+  const parsedInputStarts =
+    typeof input.startsAt === 'string' ? new Date(input.startsAt) : null;
+  if (typeof input.startsAt === 'string' && (!parsedInputStarts || Number.isNaN(parsedInputStarts.getTime()))) {
+    throw { status: 400, message: 'Invalid startsAt ISO timestamp' };
+  }
+
+  const isFutureScheduledPublish =
+    isPublishingNow &&
+    Boolean(parsedInputStarts) &&
+    parsedInputStarts!.getTime() > now.getTime() + FUTURE_SCHEDULE_GRACE_MS;
+
+  if (isPublishingNow && !isFutureScheduledPublish) {
+    // Transitioning draft -> published immediately: start 24h (or durationHours) window right now
+    const effectiveDurationHours =
+      typeof input.durationHours === 'number' && input.durationHours > 0
+        ? Math.round(input.durationHours)
+        : typeof existing.duration_hours === 'number' && existing.duration_hours > 0
+          ? Math.round(existing.duration_hours)
+          : 24;
+
+    nextStartsIso = now.toISOString();
+    nextClosesIso = new Date(
+      now.getTime() + effectiveDurationHours * 60 * 60 * 1000
+    ).toISOString();
+
     patch.starts_at = nextStartsIso;
+    patch.closes_at = nextClosesIso;
+    patch.duration_hours = effectiveDurationHours;
+
     if (input.weekLabel === undefined) {
       patch.week_label = formatMonthlyWeekLabel(nextStartsIso, 'This week');
     }
     if (input.weekNumber === undefined) {
       patch.week_number = resolveMonthlyWeekNumber(nextStartsIso);
     }
-  }
-
-  if (typeof input.closesAt === 'string') {
-    const d = new Date(input.closesAt);
-    if (Number.isNaN(d.getTime())) {
-      throw { status: 400, message: 'Invalid closesAt ISO timestamp' };
+  } else {
+    if (typeof input.startsAt === 'string' && parsedInputStarts) {
+      nextStartsIso = parsedInputStarts.toISOString();
+      patch.starts_at = nextStartsIso;
+      if (input.weekLabel === undefined) {
+        patch.week_label = formatMonthlyWeekLabel(nextStartsIso, 'This week');
+      }
+      if (input.weekNumber === undefined) {
+        patch.week_number = resolveMonthlyWeekNumber(nextStartsIso);
+      }
     }
-    nextClosesIso = d.toISOString();
-    patch.closes_at = nextClosesIso;
+
+    if (typeof input.closesAt === 'string') {
+      const d = new Date(input.closesAt);
+      if (Number.isNaN(d.getTime())) {
+        throw { status: 400, message: 'Invalid closesAt ISO timestamp' };
+      }
+      nextClosesIso = d.toISOString();
+      patch.closes_at = nextClosesIso;
+    }
   }
 
   if (new Date(nextClosesIso).getTime() <= new Date(nextStartsIso).getTime()) {
