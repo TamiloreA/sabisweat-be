@@ -59,6 +59,17 @@ const IMAGES_BUCKET = 'community-images';
 
 const DATA_URL_PREFIX = /^data:(image\/[\w+.-]+);base64,/;
 
+function isInvalidUuidDbError(error: any): boolean {
+  return (
+    error?.code === '22P02' ||
+    /invalid input syntax for type uuid/i.test(String(error?.message || ''))
+  );
+}
+
+function isReservedNonUuidId(value: string): boolean {
+  return typeof value !== 'string' || !value.trim() || value.trim().toLowerCase() === 'leaderboard';
+}
+
 interface ProfileRow {
   id: string;
   username: string | null;
@@ -1438,6 +1449,8 @@ export async function getClubs(
 }
 
 export async function getClubById(clubId: string, userId?: string): Promise<ClubDetail | null> {
+  if (isReservedNonUuidId(clubId)) return null;
+
   const { data: club, error } = await supabase
     .from(CLUBS_TABLE)
     .select('*')
@@ -2805,6 +2818,10 @@ export async function getClubLeaderboard(
   size: number = 20,
   currentUserId?: string
 ): Promise<ClubLeaderboardResponse> {
+  if (isReservedNonUuidId(clubId)) {
+    throw { status: 404, message: 'Club not found' };
+  }
+
   const { data: club, error: cErr } = await supabase
     .from(CLUBS_TABLE)
     .select('id, is_private, show_leaderboard, created_by')

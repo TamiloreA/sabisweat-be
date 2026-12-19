@@ -103,7 +103,11 @@ export const leaveChallenge = async (req: Request, res: Response, next: NextFunc
   try {
     const result = await challengeService.leaveChallenge(req.params.id, req.user!.id);
     res.status(200).json({ success: true, data: result });
-  } catch (error) {
+  } catch (error: any) {
+    if (error.status) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
     next(error);
   }
 };
