@@ -499,7 +499,7 @@ export const getAdminChallengeOverview = async (req: Request, res: Response, nex
 
     const start = (page - 1) * size;
     const { data: rows, count, error } = await query
-      .order('start_at', { ascending: false })
+      .order('created_at', { ascending: false })
       .range(start, start + size - 1);
 
     if (error) throw error;
@@ -520,6 +520,7 @@ export const getAdminChallengeOverview = async (req: Request, res: Response, nex
       sponsorText: c.sponsor_text || '',
       heroImageUrl: c.hero_image_url || c.hero_image_base64 || null,
       challengeImage: c.challenge_image || null,
+      challengeImageUrl: c.challenge_image || null,
       cityTag: c.city_tag || '',
       country: c.country || '',
       region: c.region || '',
@@ -539,12 +540,14 @@ export const getAdminChallengeOverview = async (req: Request, res: Response, nex
       featuredAt: c.featured_at ?? null,
       creatorType: c.creator_type === 'sabi_sweat' ? 'sabi_sweat' : 'club',
       hasPrizeDraw: Boolean(c.has_prize_draw),
-      prizeAmount: c.prize_amount ?? 0,
+      prizeAmount: c.prize_amount != null ? Number(c.prize_amount) : 0,
       prizeCurrency: c.prize_currency || 'NGN',
       whoCanJoin: c.who_can_join || 'everyone',
       leaderboardVisibility: c.leaderboard_visibility || 'public',
-      published: true,
-      visible: true,
+      published: c.published ?? true,
+      visible: c.visible ?? true,
+      createdAt: c.created_at ?? null,
+      updatedAt: c.updated_at ?? null,
     }));
 
     res.status(200).json({
@@ -557,6 +560,81 @@ export const getAdminChallengeOverview = async (req: Request, res: Response, nex
     next(error);
   }
 };
+
+async function fetchCoHostClubSummary(
+  coHostClubId: string | null | undefined
+): Promise<{ id: string; name: string; badgeUrl: string | null; locationText: string } | null> {
+  if (!coHostClubId || !UUID_REGEX.test(coHostClubId)) return null;
+  const { data, error } = await supabase
+    .from('clubs')
+    .select('id, name, profile_image_url, location_text')
+    .eq('id', coHostClubId)
+    .maybeSingle();
+  if (error || !data) return null;
+  return {
+    id: data.id,
+    name: data.name || '',
+    badgeUrl: typeof data.profile_image_url === 'string' && data.profile_image_url.trim()
+      ? data.profile_image_url.trim()
+      : null,
+    locationText: data.location_text || '',
+  };
+}
+
+function formatAdminChallengeDetail(
+  challenge: any,
+  coHostClub: { id: string; name: string; badgeUrl: string | null; locationText: string } | null
+) {
+  const resolvedHostLogoUrl =
+    challengeService.resolveChallengeHostLogoUrl({
+      hostLogoUrl: challenge.host_logo_url,
+      hostClubId: challenge.host_club_id,
+      isOfficial: challenge.is_official,
+      creatorType: challenge.creator_type,
+    }) || null;
+  const challengeImg = challenge.challenge_image || null;
+
+  return {
+    ...challenge,
+    host_logo_url: resolvedHostLogoUrl,
+    subtitle: challenge.subtitle ?? null,
+    description: challenge.description ?? null,
+    startAt: challenge.start_at,
+    endAt: challenge.end_at,
+    goalType: challenge.goal_type || 'steps',
+    goalValue: challenge.goal_value ?? 0,
+    rewardText: challenge.reward_text ?? null,
+    rewardId: challenge.reward_id ?? null,
+    rules: Array.isArray(challenge.rules) ? challenge.rules : [],
+    goals: Array.isArray(challenge.goals) ? challenge.goals : [],
+    sponsorText: challenge.sponsor_text ?? null,
+    heroImageUrl: challenge.hero_image_url || challenge.hero_image_base64 || null,
+    challengeImage: challengeImg,
+    challengeImageUrl: challengeImg,
+    cityTag: challenge.city_tag ?? null,
+    country: challenge.country ?? null,
+    region: challenge.region ?? null,
+    maxParticipants: challenge.max_participants ?? null,
+    hostName: challenge.host_name || 'Sabi Sweat',
+    hostLogoUrl: resolvedHostLogoUrl,
+    hostClubId: challenge.host_club_id ?? null,
+    coHostClubId: challenge.co_host_club_id ?? null,
+    coHostClub,
+    isOfficial: Boolean(challenge.is_official),
+    isFeatured: Boolean(challenge.is_featured),
+    featuredAt: challenge.featured_at ?? null,
+    creatorType: challenge.creator_type === 'sabi_sweat' ? 'sabi_sweat' : 'club',
+    hasPrizeDraw: Boolean(challenge.has_prize_draw),
+    prizeAmount: challenge.prize_amount != null ? Number(challenge.prize_amount) : 0,
+    prizeCurrency: challenge.prize_currency || 'NGN',
+    whoCanJoin: challenge.who_can_join || 'everyone',
+    leaderboardVisibility: challenge.leaderboard_visibility || 'public',
+    published: challenge.published ?? true,
+    visible: challenge.visible ?? true,
+    createdAt: challenge.created_at ?? null,
+    updatedAt: challenge.updated_at ?? null,
+  };
+}
 
 export const getAdminChallengeById = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -572,18 +650,8 @@ export const getAdminChallengeById = async (req: Request, res: Response, next: N
       return;
     }
 
-    res.status(200).json({
-      ...challenge,
-      isFeatured: Boolean(challenge.is_featured),
-      featuredAt: challenge.featured_at ?? null,
-      host_logo_url:
-        challengeService.resolveChallengeHostLogoUrl({
-          hostLogoUrl: challenge.host_logo_url,
-          hostClubId: challenge.host_club_id,
-          isOfficial: challenge.is_official,
-          creatorType: challenge.creator_type,
-        }) || null,
-    });
+    const coHostClub = await fetchCoHostClubSummary(challenge.co_host_club_id);
+    res.status(200).json(formatAdminChallengeDetail(challenge, coHostClub));
   } catch (error) {
     next(error);
   }
@@ -702,14 +770,61 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
       updates.goals = body.goals === null ? null : parseStringArray(body.goals);
     }
 
-    if (body.startAt !== undefined && body.endAt !== undefined) {
-      const start = new Date(body.startAt);
-      const end = new Date(body.endAt);
-      if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-        res.status(400).json({ success: false, message: 'Invalid startAt or endAt date format' });
+    let parsedStartAt: Date | undefined;
+    if (body.startAt !== undefined) {
+      if (typeof body.startAt !== 'string' || !body.startAt.trim()) {
+        res.status(400).json({ success: false, message: 'startAt must be a valid ISO date string' });
         return;
       }
-      if (end <= start) {
+      parsedStartAt = new Date(body.startAt.trim());
+      if (Number.isNaN(parsedStartAt.getTime())) {
+        res.status(400).json({ success: false, message: 'Invalid startAt date format' });
+        return;
+      }
+      updates.start_at = parsedStartAt.toISOString();
+    }
+
+    let parsedEndAt: Date | undefined;
+    if (body.endAt !== undefined) {
+      if (typeof body.endAt !== 'string' || !body.endAt.trim()) {
+        res.status(400).json({ success: false, message: 'endAt must be a valid ISO date string' });
+        return;
+      }
+      parsedEndAt = new Date(body.endAt.trim());
+      if (Number.isNaN(parsedEndAt.getTime())) {
+        res.status(400).json({ success: false, message: 'Invalid endAt date format' });
+        return;
+      }
+      updates.end_at = parsedEndAt.toISOString();
+    }
+
+    let cachedExistingDates: { id: string; start_at: string; end_at: string } | null | undefined;
+    const loadExistingChallengeDates = async () => {
+      if (cachedExistingDates !== undefined) return cachedExistingDates;
+      const { data: existingChallenge, error: fetchErr } = await supabase
+        .from('challenges')
+        .select('id, start_at, end_at')
+        .eq('id', id)
+        .maybeSingle();
+      if (fetchErr) throw fetchErr;
+      cachedExistingDates = existingChallenge ?? null;
+      return cachedExistingDates;
+    };
+
+    if (parsedStartAt && parsedEndAt) {
+      if (parsedEndAt <= parsedStartAt) {
+        res.status(400).json({ success: false, message: 'endAt must be after startAt' });
+        return;
+      }
+    } else if (parsedStartAt || parsedEndAt) {
+      const existingDates = await loadExistingChallengeDates();
+      if (!existingDates) {
+        res.status(404).json({ success: false, message: 'Challenge not found' });
+        return;
+      }
+      const effectiveStart = parsedStartAt ?? new Date(existingDates.start_at);
+      const effectiveEnd = parsedEndAt ?? new Date(existingDates.end_at);
+      if (effectiveEnd <= effectiveStart) {
         res.status(400).json({ success: false, message: 'endAt must be after startAt' });
         return;
       }
@@ -723,25 +838,49 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
       }
     }
 
-    const directAllowed = [
+    const nullableTextFields = [
       'subtitle',
       'sponsorText',
       'heroImageUrl',
       'cityTag',
       'country',
       'region',
-      'startAt',
-      'endAt',
-      'hostName',
       'hostLogoUrl',
       'hostClubId',
-      'prizeCurrency',
-    ];
+    ] as const;
 
-    for (const key of directAllowed) {
+    for (const key of nullableTextFields) {
       if (body[key] !== undefined) {
         const dbKey = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
-        updates[dbKey] = body[key];
+        if (body[key] === null) {
+          updates[dbKey] = null;
+        } else if (typeof body[key] === 'string') {
+          updates[dbKey] = parseOptionalString(body[key]) ?? null;
+        }
+      }
+    }
+
+    if (body.hostName !== undefined) {
+      if (body.hostName === null) {
+        updates.host_name = null;
+      } else if (typeof body.hostName === 'string') {
+        updates.host_name = parseOptionalString(body.hostName) ?? 'Sabi Sweat';
+      }
+    }
+
+    if (body.prizeCurrency !== undefined) {
+      if (body.prizeCurrency === null || body.prizeCurrency === '') {
+        updates.prize_currency = 'NGN';
+      } else if (typeof body.prizeCurrency === 'string') {
+        const currency = body.prizeCurrency.trim().toUpperCase();
+        if (currency.length < 3 || currency.length > 5) {
+          res.status(400).json({
+            success: false,
+            message: 'prizeCurrency must be a valid currency code (e.g. NGN, GBP, USD)',
+          });
+          return;
+        }
+        updates.prize_currency = currency;
       }
     }
 
@@ -798,7 +937,29 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
 
     if (body.hasPrizeDraw !== undefined) {
       const parsed = parseOptionalBoolean(body.hasPrizeDraw);
-      if (parsed !== undefined) updates.has_prize_draw = parsed;
+      if (parsed === undefined) {
+        res.status(400).json({ success: false, message: 'hasPrizeDraw must be a boolean' });
+        return;
+      }
+      updates.has_prize_draw = parsed;
+    }
+
+    if (body.published !== undefined) {
+      const parsed = parseOptionalBoolean(body.published);
+      if (parsed === undefined) {
+        res.status(400).json({ success: false, message: 'published must be a boolean' });
+        return;
+      }
+      updates.published = parsed;
+    }
+
+    if (body.visible !== undefined) {
+      const parsed = parseOptionalBoolean(body.visible);
+      if (parsed === undefined) {
+        res.status(400).json({ success: false, message: 'visible must be a boolean' });
+        return;
+      }
+      updates.visible = parsed;
     }
 
     if (body.isFeatured !== undefined) {
@@ -808,20 +969,14 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
         return;
       }
       if (parsedFeatured) {
-        let effectiveEndAt: string | undefined =
-          typeof body.endAt === 'string' && body.endAt.trim() ? body.endAt.trim() : undefined;
+        let effectiveEndAt: string | undefined = parsedEndAt?.toISOString();
         if (!effectiveEndAt) {
-          const { data: existingChallenge, error: fetchErr } = await supabase
-            .from('challenges')
-            .select('id, end_at')
-            .eq('id', id)
-            .maybeSingle();
-          if (fetchErr) throw fetchErr;
-          if (!existingChallenge) {
+          const existingDates = await loadExistingChallengeDates();
+          if (!existingDates) {
             res.status(404).json({ success: false, message: 'Challenge not found' });
             return;
           }
-          effectiveEndAt = existingChallenge.end_at;
+          effectiveEndAt = existingDates.end_at;
         }
         if (!effectiveEndAt || new Date(effectiveEndAt).getTime() <= Date.now()) {
           res.status(400).json({
@@ -835,16 +990,29 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
       updates.featured_at = parsedFeatured ? new Date().toISOString() : null;
     }
 
-    if (typeof body.heroImageBase64 === 'string' && body.heroImageBase64.trim()) {
-      const uploadedHeroUrl = await uploadValidatedBase64Image(
-        `challenges/${id}`,
-        'hero',
-        body.heroImageBase64,
-        'heroImageBase64'
-      );
-      updates.hero_image_url = uploadedHeroUrl;
-      updates.hero_image_base64 = body.heroImageBase64.trim();
+    if (body.heroImageBase64 === null) {
+      updates.hero_image_base64 = null;
+      if (body.heroImageUrl === undefined) {
+        updates.hero_image_url = null;
+      }
+    } else if (typeof body.heroImageBase64 === 'string' && body.heroImageBase64.trim()) {
+      const trimmedHero = body.heroImageBase64.trim();
+      if (HTTP_URL_REGEX.test(trimmedHero)) {
+        updates.hero_image_url = trimmedHero;
+      } else {
+        const uploadedHeroUrl = await uploadValidatedBase64Image(
+          `challenges/${id}`,
+          'hero',
+          trimmedHero,
+          'heroImageBase64'
+        );
+        updates.hero_image_url = uploadedHeroUrl;
+        updates.hero_image_base64 = trimmedHero;
+      }
     }
+
+    const rawChallengeImageInput =
+      body.challengeImage !== undefined ? body.challengeImage : body.challengeImageUrl;
 
     if (typeof body.challengeImageBase64 === 'string' && body.challengeImageBase64.trim()) {
       const uploadedChallengeUrl = await uploadValidatedBase64Image(
@@ -854,14 +1022,14 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
         'challengeImageBase64'
       );
       updates.challenge_image = uploadedChallengeUrl;
-    } else if (body.challengeImage !== undefined) {
-      if (body.challengeImage === null || body.challengeImage === '') {
+    } else if (rawChallengeImageInput !== undefined) {
+      if (rawChallengeImageInput === null || rawChallengeImageInput === '') {
         updates.challenge_image = null;
-      } else if (typeof body.challengeImage === 'string') {
-        const trimmedImg = body.challengeImage.trim();
+      } else if (typeof rawChallengeImageInput === 'string') {
+        const trimmedImg = rawChallengeImageInput.trim();
         if (HTTP_URL_REGEX.test(trimmedImg)) {
           updates.challenge_image = trimmedImg;
-        } else if (isBase64ImageDataUrl(trimmedImg) || trimmedImg.length > 0) {
+        } else if (trimmedImg.length > 0) {
           const uploadedChallengeUrl = await uploadValidatedBase64Image(
             `challenges/${id}`,
             'challenge',
@@ -886,11 +1054,15 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
         error.message?.includes('reward_id') ||
         error.message?.includes('creator_type') ||
         error.message?.includes('is_featured') ||
-        error.message?.includes('featured_at'))
+        error.message?.includes('featured_at') ||
+        error.message?.includes('published') ||
+        error.message?.includes('visible'))
     ) {
       if (error.message?.includes('hero_image_base64')) delete updates.hero_image_base64;
       if (error.message?.includes('reward_id')) delete updates.reward_id;
       if (error.message?.includes('creator_type')) delete updates.creator_type;
+      if (error.message?.includes('published')) delete updates.published;
+      if (error.message?.includes('visible')) delete updates.visible;
       if (error.message?.includes('is_featured') || error.message?.includes('featured_at')) {
         delete updates.is_featured;
         delete updates.featured_at;
@@ -912,7 +1084,8 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
       return;
     }
 
-    res.status(200).json(data);
+    const coHostClub = await fetchCoHostClubSummary(data.co_host_club_id);
+    res.status(200).json(formatAdminChallengeDetail(data, coHostClub));
   } catch (error: any) {
     if (error?.status) {
       res.status(error.status).json({ success: false, message: error.message });

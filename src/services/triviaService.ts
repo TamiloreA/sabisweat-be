@@ -62,6 +62,31 @@ export function isRoundClosed(round: { status?: string; closes_at: string }, now
   return now.getTime() >= closesMs;
 }
 
+export function hasRoundStarted(
+  round: { starts_at?: string | null },
+  now: Date = new Date()
+): boolean {
+  if (!round.starts_at) return true;
+  const startsMs = new Date(round.starts_at).getTime();
+  if (Number.isNaN(startsMs)) return true;
+  return now.getTime() >= startsMs;
+}
+
+export function calculateDurationHours(
+  startsAt: string | Date | null | undefined,
+  closesAt: string | Date | null | undefined,
+  fallbackHours?: number | null
+): number {
+  if (startsAt && closesAt) {
+    const startsMs = startsAt instanceof Date ? startsAt.getTime() : new Date(startsAt).getTime();
+    const closesMs = closesAt instanceof Date ? closesAt.getTime() : new Date(closesAt).getTime();
+    if (!Number.isNaN(startsMs) && !Number.isNaN(closesMs) && closesMs > startsMs) {
+      return Math.max(1, Math.round((closesMs - startsMs) / (1000 * 60 * 60)));
+    }
+  }
+  return typeof fallbackHours === 'number' && fallbackHours > 0 ? Math.round(fallbackHours) : 24;
+}
+
 export function normalizeQuestionOptions(
   rawOptions: Array<{ id?: string; label?: string; text: string } | string>
 ): TriviaOption[] {
@@ -204,7 +229,7 @@ function mapRoundSummary(
     title: round.title,
     subtitle: round.subtitle || '',
     questionCount,
-    durationHours: round.duration_hours ?? 24,
+    durationHours: calculateDurationHours(round.starts_at, round.closes_at, round.duration_hours),
     pointsPerQuestion,
     totalPoints: questionCount * pointsPerQuestion,
     startsAt: round.starts_at,
@@ -269,9 +294,8 @@ export async function getTriviaOverview(
     .from(ROUNDS_TABLE)
     .select('*')
     .in('status', ['published', 'closed'])
-    .lte('starts_at', now.toISOString())
     .order('starts_at', { ascending: false })
-    .limit(52);
+    .limit(60);
 
   if (error) {
     if (isMissingTableError(error)) {
@@ -284,13 +308,23 @@ export async function getTriviaOverview(
     return { currentRound: null, previousRound: null, pastRounds: [] };
   }
 
-  // Prefer the newest currently open round as currentRound; otherwise the newest closed round
-  const openRound = rounds.find((r: any) => !isRoundClosed(r, now));
-  const currentRow = openRound ?? rounds[0];
-  const previousRow = rounds.find((r: any) => r.id !== currentRow.id && isRoundClosed(r, now)) ?? null;
-  const closedRows = rounds.filter((r: any) => isRoundClosed(r, now));
+  const startedRounds = rounds.filter((r: any) => hasRoundStarted(r, now));
+  const futurePublishedRounds = rounds
+    .filter((r: any) => r.status === 'published' && !hasRoundStarted(r, now))
+    .sort((a: any, b: any) => new Date(a.starts_at).getTime() - new Date(b.starts_at).getTime());
 
-  const targetIds = Array.from(new Set(rounds.map((r: any) => r.id)));
+  // Prefer the newest currently open round; otherwise the nearest upcoming scheduled round;
+  // otherwise the newest closed round.
+  const openRound = startedRounds.find((r: any) => !isRoundClosed(r, now));
+  const currentRow = openRound ?? futurePublishedRounds[0] ?? startedRounds[0] ?? null;
+  if (!currentRow) {
+    return { currentRound: null, previousRound: null, pastRounds: [] };
+  }
+  const closedRows = startedRounds.filter((r: any) => isRoundClosed(r, now));
+  const previousRow = closedRows.find((r: any) => r.id !== currentRow.id) ?? null;
+
+  const relevantRounds = [currentRow, ...(previousRow ? [previousRow] : []), ...closedRows];
+  const targetIds = Array.from(new Set(relevantRounds.map((r: any) => r.id)));
 
   const [questionsRes, submissionsRes] = await Promise.all([
     supabase.from(QUESTIONS_TABLE).select('id, round_id').in('round_id', targetIds),
@@ -362,6 +396,9 @@ export async function getTriviaRoundDetail(
 
   if (error) throw error;
   if (!round) return null;
+  if (!hasRoundStarted(round, now)) {
+    throw { status: 400, message: 'This trivia round has not opened yet' };
+  }
 
   const [questionsRes, subsRes] = await Promise.all([
     supabase
@@ -427,13 +464,16 @@ export async function saveTriviaDraft(
 ): Promise<{ saved: boolean; answeredCount: number; answers: Record<string, string> }> {
   const { data: round, error: roundErr } = await supabase
     .from(ROUNDS_TABLE)
-    .select('id, status, closes_at')
+    .select('id, status, starts_at, closes_at')
     .eq('id', roundId)
     .maybeSingle();
 
   if (roundErr) throw roundErr;
   if (!round || round.status === 'draft' || round.status === 'archived') {
     throw { status: 404, message: 'Trivia round not found' };
+  }
+  if (!hasRoundStarted(round, now)) {
+    throw { status: 400, message: 'This trivia round has not opened yet' };
   }
   if (isRoundClosed(round, now)) {
     throw { status: 400, message: 'This trivia round has already closed' };
@@ -498,6 +538,9 @@ export async function submitTriviaAnswers(
   if (roundErr) throw roundErr;
   if (!round || round.status === 'draft' || round.status === 'archived') {
     throw { status: 404, message: 'Trivia round not found' };
+  }
+  if (!hasRoundStarted(round, now)) {
+    throw { status: 400, message: 'This trivia round has not opened yet' };
   }
   if (isRoundClosed(round, now)) {
     throw { status: 400, message: 'This trivia round has already closed' };
@@ -617,6 +660,9 @@ export async function getTriviaResults(
 
   if (error) throw error;
   if (!round) return null;
+  if (!hasRoundStarted(round, now)) {
+    throw { status: 400, message: 'This trivia round has not opened yet' };
+  }
 
   const [questionsRes, userSubRes] = await Promise.all([
     supabase
@@ -1086,36 +1132,23 @@ export async function createAdminTriviaRound(
 
   const validatedQuestions = validateAdminQuestions(input.questions);
 
-  const isFutureScheduled =
-    Boolean(parsedStarts) && parsedStarts!.getTime() > now.getTime() + FUTURE_SCHEDULE_GRACE_MS;
-
-  let startsDate: Date;
-  let closesDate: Date;
-  let durationHours: number;
-
-  if (status === 'published' && !isFutureScheduled) {
-    // Immediate publish: start the participation window from the exact publish moment
-    durationHours =
-      typeof input.durationHours === 'number' && input.durationHours > 0
-        ? Math.round(input.durationHours)
-        : 24;
-    startsDate = new Date(now.getTime());
-    closesDate = new Date(now.getTime() + durationHours * 60 * 60 * 1000);
-  } else {
-    startsDate = parsedStarts ?? new Date(now.getTime());
-    durationHours =
-      typeof input.durationHours === 'number' && input.durationHours > 0
-        ? Math.round(input.durationHours)
-        : parsedCloses
-          ? Math.max(1, Math.round((parsedCloses.getTime() - startsDate.getTime()) / (1000 * 60 * 60)))
-          : 24;
-    closesDate =
-      parsedCloses ?? new Date(startsDate.getTime() + durationHours * 60 * 60 * 1000);
-  }
+  // Respect exact startsAt / closesAt timestamps sent by the Admin Web dashboard;
+  // only fall back to `now` / `durationHours` when omitted.
+  const startsDate = parsedStarts ?? new Date(now.getTime());
+  const requestedDurationHours =
+    typeof input.durationHours === 'number' && input.durationHours > 0
+      ? Math.round(input.durationHours)
+      : 24;
+  const closesDate =
+    parsedCloses ?? new Date(startsDate.getTime() + requestedDurationHours * 60 * 60 * 1000);
 
   if (closesDate.getTime() <= startsDate.getTime()) {
     throw { status: 400, message: 'closesAt must be after startsAt' };
   }
+
+  const durationHours = parsedCloses
+    ? calculateDurationHours(startsDate, closesDate, requestedDurationHours)
+    : requestedDurationHours;
 
   const startsIso = startsDate.toISOString();
   const autoWeekNumber = resolveMonthlyWeekNumber(startsIso);
@@ -1517,13 +1550,21 @@ export async function updateAdminTriviaRound(
     throw { status: 400, message: 'Invalid startsAt ISO timestamp' };
   }
 
-  const isFutureScheduledPublish =
-    isPublishingNow &&
-    Boolean(parsedInputStarts) &&
-    parsedInputStarts!.getTime() > now.getTime() + FUTURE_SCHEDULE_GRACE_MS;
+  const parsedInputCloses =
+    typeof input.closesAt === 'string' ? new Date(input.closesAt) : null;
+  if (typeof input.closesAt === 'string' && (!parsedInputCloses || Number.isNaN(parsedInputCloses.getTime()))) {
+    throw { status: 400, message: 'Invalid closesAt ISO timestamp' };
+  }
 
-  if (isPublishingNow && !isFutureScheduledPublish) {
-    // Transitioning draft -> published immediately: start 24h (or durationHours) window right now
+  const hasExplicitWindow = Boolean(parsedInputStarts || parsedInputCloses);
+  const existingStartsMs = existing.starts_at ? new Date(existing.starts_at).getTime() : NaN;
+  const isExistingFuture =
+    !Number.isNaN(existingStartsMs) && existingStartsMs > now.getTime() + FUTURE_SCHEDULE_GRACE_MS;
+
+  let windowModified = false;
+
+  if (isPublishingNow && !hasExplicitWindow && !isExistingFuture) {
+    // 1-click "Publish draft now" with no explicit timestamps supplied
     const effectiveDurationHours =
       typeof input.durationHours === 'number' && input.durationHours > 0
         ? Math.round(input.durationHours)
@@ -1539,6 +1580,7 @@ export async function updateAdminTriviaRound(
     patch.starts_at = nextStartsIso;
     patch.closes_at = nextClosesIso;
     patch.duration_hours = effectiveDurationHours;
+    windowModified = true;
 
     if (input.weekLabel === undefined) {
       patch.week_label = formatMonthlyWeekLabel(nextStartsIso, 'This week');
@@ -1547,9 +1589,10 @@ export async function updateAdminTriviaRound(
       patch.week_number = resolveMonthlyWeekNumber(nextStartsIso);
     }
   } else {
-    if (typeof input.startsAt === 'string' && parsedInputStarts) {
+    if (parsedInputStarts) {
       nextStartsIso = parsedInputStarts.toISOString();
       patch.starts_at = nextStartsIso;
+      windowModified = true;
       if (input.weekLabel === undefined) {
         patch.week_label = formatMonthlyWeekLabel(nextStartsIso, 'This week');
       }
@@ -1558,13 +1601,10 @@ export async function updateAdminTriviaRound(
       }
     }
 
-    if (typeof input.closesAt === 'string') {
-      const d = new Date(input.closesAt);
-      if (Number.isNaN(d.getTime())) {
-        throw { status: 400, message: 'Invalid closesAt ISO timestamp' };
-      }
-      nextClosesIso = d.toISOString();
+    if (parsedInputCloses) {
+      nextClosesIso = parsedInputCloses.toISOString();
       patch.closes_at = nextClosesIso;
+      windowModified = true;
     }
   }
 
@@ -1583,7 +1623,13 @@ export async function updateAdminTriviaRound(
   if (input.weekNumber !== undefined) patch.week_number = input.weekNumber;
   if (typeof input.title === 'string' && input.title.trim()) patch.title = input.title.trim();
   if (typeof input.subtitle === 'string') patch.subtitle = input.subtitle.trim();
-  if (typeof input.durationHours === 'number' && input.durationHours > 0) {
+  if (windowModified) {
+    patch.duration_hours = calculateDurationHours(
+      nextStartsIso,
+      nextClosesIso,
+      typeof input.durationHours === 'number' ? input.durationHours : existing.duration_hours
+    );
+  } else if (typeof input.durationHours === 'number' && input.durationHours > 0) {
     patch.duration_hours = Math.round(input.durationHours);
   }
   if (typeof input.pointsPerQuestion === 'number' && input.pointsPerQuestion > 0) {

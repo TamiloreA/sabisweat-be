@@ -6,6 +6,7 @@
  * - POST /admin/clubs
  * - GET /admin/clubs/reports
  * - GET /admin/clubs/:id
+ * - PATCH /admin/clubs/:id
  * - GET /admin/clubs/:id/members
  * - PATCH /admin/clubs/:id/status
  * - PATCH /admin/clubs/:id/featured
@@ -18,6 +19,7 @@ import {
   createAdminClub,
   listAdminClubReports,
   getAdminClubById,
+  updateAdminClub,
   listAdminClubMembers,
   updateAdminClubStatus,
   updateAdminClubFeatured,
@@ -252,6 +254,41 @@ router.get('/reports', listAdminClubReports);
 router.get('/:id/members', listAdminClubMembers);
 
 router.get('/:id', getAdminClubById);
+
+/**
+ * @openapi
+ * /admin/clubs/{id}:
+ *   patch:
+ *     summary: Update an existing club (Admin)
+ *     description: >
+ *       Partially updates editable club fields (`name`, `clubId`, `description`, `tag`,
+ *       `locationScope`, `locationText`, `country`, `countryCode`, `regions`, `isPrivate`,
+ *       `isOfficial`, `theme`, `profileImageBase64`, `heroImageBase64`) and returns updated details.
+ *     tags: [Admin Clubs]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Club UUID (or handle)
+ *     responses:
+ *       200:
+ *         description: Updated club details
+ *       400:
+ *         description: Validation error
+ *       401:
+ *         description: Missing or invalid bearer token
+ *       403:
+ *         description: Administrator access required
+ *       404:
+ *         description: Club not found
+ *       409:
+ *         description: A club with this clubId already exists
+ */
+router.patch('/:id', updateAdminClub);
 
 /**
  * @openapi

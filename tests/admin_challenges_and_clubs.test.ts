@@ -1201,4 +1201,316 @@ describe('Featured Challenges & Featured Clubs (2.5)', () => {
     expect(getBody().data[0].email).toBeUndefined();
     expect(getBody().data[0].phone).toBeUndefined();
   });
+
+  it('GET /admin/challenges/overview sorts descending by created_at (newest to oldest)', async () => {
+    const orderSpy = jest.fn().mockReturnThis();
+    const queryChain: any = {
+      order: orderSpy,
+      range: jest.fn().mockResolvedValue({
+        data: [
+          {
+            id: 'ch-newest',
+            title: 'Newest Challenge',
+            start_at: '2027-01-01T00:00:00.000Z',
+            end_at: '2027-01-31T23:59:59.000Z',
+            created_at: '2026-12-20T12:00:00.000Z',
+          },
+        ],
+        count: 1,
+        error: null,
+      }),
+    };
+
+    jest.spyOn(supabase, 'from').mockReturnValue({
+      select: jest.fn().mockReturnValue(queryChain),
+    } as any);
+
+    const req = { query: { status: 'all', page: '1', size: '10' } } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+    await adminChallengeController.getAdminChallengeOverview(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(orderSpy).toHaveBeenCalledWith('created_at', { ascending: false });
+    expect(getBody().challenges[0].createdAt).toBe('2026-12-20T12:00:00.000Z');
+  });
+
+  it('GET /admin/challenges/:id returns full edit parity fields and coHostClub summary', async () => {
+    const challengeUuid = '55555555-5555-4555-8555-555555555555';
+    const coHostUuid = '66666666-6666-4666-8666-666666666666';
+
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'challenges') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              single: jest.fn().mockResolvedValue({
+                data: {
+                  id: challengeUuid,
+                  title: 'Feel It',
+                  subtitle: 'Move together',
+                  description: 'Holiday streak challenge',
+                  start_at: '2026-12-23T00:00:00.000Z',
+                  end_at: '2027-01-03T23:59:00.000Z',
+                  goal_type: 'daily_step',
+                  goal_value: 10000,
+                  reward_id: 'emerald',
+                  reward_text: 'Emerald Badge',
+                  challenge_image: 'https://cdn.test/card.png',
+                  hero_image_url: 'https://cdn.test/hero.png',
+                  rules: ['Sync daily'],
+                  goals: ['Hit 10k'],
+                  country: 'Nigeria',
+                  region: 'Lagos',
+                  city_tag: 'Lagos',
+                  max_participants: 250,
+                  has_prize_draw: true,
+                  prize_amount: 50000,
+                  prize_currency: 'NGN',
+                  co_host_club_id: coHostUuid,
+                  published: true,
+                  visible: true,
+                  is_official: true,
+                  is_featured: false,
+                  creator_type: 'sabi_sweat',
+                },
+                error: null,
+              }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'clubs') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({
+                data: {
+                  id: coHostUuid,
+                  name: 'The Movers',
+                  profile_image_url: 'https://cdn.test/movers.png',
+                  location_text: 'Lagos, Nigeria',
+                },
+                error: null,
+              }),
+            }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const req = { params: { id: challengeUuid } } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+    await adminChallengeController.getAdminChallengeById(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(getBody()).toMatchObject({
+      id: challengeUuid,
+      rewardId: 'emerald',
+      challengeImage: 'https://cdn.test/card.png',
+      challengeImageUrl: 'https://cdn.test/card.png',
+      rules: ['Sync daily'],
+      goalType: 'daily_step',
+      country: 'Nigeria',
+      region: 'Lagos',
+      cityTag: 'Lagos',
+      maxParticipants: 250,
+      hasPrizeDraw: true,
+      prizeAmount: 50000,
+      prizeCurrency: 'NGN',
+      coHostClubId: coHostUuid,
+      coHostClub: {
+        id: coHostUuid,
+        name: 'The Movers',
+        badgeUrl: 'https://cdn.test/movers.png',
+        locationText: 'Lagos, Nigeria',
+      },
+      published: true,
+      visible: true,
+    });
+  });
+
+  it('PATCH /admin/challenges/:id persists published, visible, goalType, rules, location, and prize fields', async () => {
+    const challengeUuid = '77777777-7777-4777-8777-777777777777';
+    let capturedUpdates: any = null;
+
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'challenges') {
+        return {
+          update: jest.fn((updates: any) => {
+            capturedUpdates = updates;
+            return {
+              eq: jest.fn().mockReturnValue({
+                select: jest.fn().mockReturnValue({
+                  maybeSingle: jest.fn().mockResolvedValue({
+                    data: {
+                      id: challengeUuid,
+                      title: 'Updated Challenge',
+                      start_at: '2026-12-23T00:00:00.000Z',
+                      end_at: '2027-01-03T23:59:00.000Z',
+                      ...updates,
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+            };
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const req = {
+      params: { id: challengeUuid },
+      body: {
+        title: 'Updated Challenge',
+        goalType: 'steps_goal',
+        goalValue: 150000,
+        rewardId: 'sapphire',
+        challengeImage: 'https://cdn.test/new-card.png',
+        rules: ['Rule 1', 'Rule 2'],
+        country: 'United Kingdom',
+        region: 'London',
+        cityTag: 'London',
+        maxParticipants: 300,
+        hasPrizeDraw: true,
+        prizeAmount: 250,
+        prizeCurrency: 'gbp',
+        published: false,
+        visible: false,
+      },
+    } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+    await adminChallengeController.updateAdminChallenge(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(capturedUpdates).toMatchObject({
+      title: 'Updated Challenge',
+      goal_type: 'steps_goal',
+      goal_value: 150000,
+      reward_id: 'sapphire',
+      challenge_image: 'https://cdn.test/new-card.png',
+      rules: ['Rule 1', 'Rule 2'],
+      country: 'United Kingdom',
+      region: 'London',
+      city_tag: 'London',
+      max_participants: 300,
+      has_prize_draw: true,
+      prize_amount: 250,
+      prize_currency: 'GBP',
+      published: false,
+      visible: false,
+    });
+    expect(getBody().published).toBe(false);
+    expect(getBody().visible).toBe(false);
+    expect(getBody().prizeCurrency).toBe('GBP');
+  });
+
+  it('PATCH /admin/clubs/:id updates club fields cleanly and enforces unique clubId', async () => {
+    const clubUuid = '88888888-8888-4888-8888-888888888888';
+    let capturedPatch: any = null;
+    const existingClub = {
+      id: clubUuid,
+      name: 'Old Name',
+      tag: 'old_handle',
+      description: 'Old bio',
+      location_scope: 'single',
+      location_text: 'Lagos, Nigeria',
+      country: 'Nigeria',
+      country_code: 'NG',
+      regions: ['Lagos'],
+      theme: 'green',
+      is_private: false,
+      is_official: false,
+      is_featured: false,
+      featured_at: null,
+      profile_image_url: 'https://cdn.test/old-p.png',
+      cover_image_url: 'https://cdn.test/old-c.png',
+      status: 'approved',
+      created_at: '2026-12-01T00:00:00.000Z',
+      created_by: null,
+    };
+
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'clubs') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              maybeSingle: jest.fn().mockResolvedValue({ data: existingClub, error: null }),
+            }),
+            ilike: jest.fn().mockReturnValue({
+              neq: jest.fn().mockReturnValue({
+                maybeSingle: jest.fn().mockResolvedValue({ data: null, error: null }),
+              }),
+            }),
+          }),
+          update: jest.fn((patch: any) => {
+            capturedPatch = patch;
+            return {
+              eq: jest.fn().mockReturnValue({
+                select: jest.fn().mockReturnValue({
+                  maybeSingle: jest.fn().mockResolvedValue({
+                    data: { ...existingClub, ...patch },
+                    error: null,
+                  }),
+                }),
+              }),
+            };
+          }),
+        } as any;
+      }
+      if (table === 'club_members') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockResolvedValue({ count: 15, error: null }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const req = {
+      params: { id: clubUuid },
+      body: {
+        name: 'London Walkers',
+        clubId: '@london_walkers',
+        description: 'Official London club',
+        locationScope: 'single',
+        locationText: 'London, United Kingdom',
+        country: 'United Kingdom',
+        countryCode: 'gb',
+        regions: ['London'],
+        isPrivate: true,
+        isOfficial: true,
+        theme: 'purple',
+      },
+    } as unknown as Request;
+    const { res, getStatus, getBody } = createMockRes();
+    await adminClubController.updateAdminClub(req, res, jest.fn());
+
+    expect(getStatus()).toBe(200);
+    expect(capturedPatch).toMatchObject({
+      name: 'London Walkers',
+      tag: 'london_walkers',
+      description: 'Official London club',
+      location_scope: 'single',
+      location_text: 'London, United Kingdom',
+      country: 'United Kingdom',
+      country_code: 'GB',
+      regions: ['London'],
+      is_private: true,
+      is_official: true,
+      theme: 'purple',
+    });
+    expect(getBody().success).toBe(true);
+    expect(getBody().data).toMatchObject({
+      id: clubUuid,
+      name: 'London Walkers',
+      country: 'United Kingdom',
+      regions: ['London'],
+      locationScope: 'single',
+      theme: 'purple',
+    });
+  });
 });

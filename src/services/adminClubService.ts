@@ -10,6 +10,7 @@ import { supabase } from '../config/database';
 import type { AuthClaims } from '../middleware/auth';
 import type { ClubLocationScope } from '../models/communityModel';
 import * as communityService from './communityService';
+import { uploadValidatedBase64Image } from '../utils/imageUpload';
 
 const CLUBS_TABLE = 'clubs';
 const CLUB_MEMBERS_TABLE = 'club_members';
@@ -121,6 +122,26 @@ export interface AdminCreateClubInput {
   theme: string;
   profileImageBase64?: string;
   heroImageBase64?: string;
+}
+
+export interface AdminUpdateClubInput {
+  name?: string;
+  clubId?: string;
+  description?: string;
+  tag?: string;
+  locationScope?: ClubLocationScope;
+  locationText?: string | null;
+  country?: string | null;
+  countryCode?: string | null;
+  regions?: string[];
+  isPrivate?: boolean;
+  isOfficial?: boolean;
+  isFeatured?: boolean;
+  theme?: string;
+  profileImageBase64?: string | null;
+  heroImageBase64?: string | null;
+  profileImageUrl?: string | null;
+  coverImageUrl?: string | null;
 }
 
 export interface AdminClubReportItem {
@@ -581,6 +602,168 @@ export async function updateAdminClubFeatured(
     .eq('id', existing.id)
     .select('*')
     .maybeSingle();
+
+  if (error) throw error;
+  if (!updated) {
+    throw { status: 404, message: 'Club not found' };
+  }
+
+  return buildAdminClubDetail(updated);
+}
+
+/**
+ * PATCH /admin/clubs/:id
+ * Updates editable club metadata and uploads optional replacement profile/cover images.
+ */
+export async function updateAdminClub(
+  clubIdOrHandle: string,
+  input: AdminUpdateClubInput
+): Promise<AdminClubDetail> {
+  const existing = await resolveClubRowByIdOrHandle(clubIdOrHandle);
+  if (!existing) {
+    throw { status: 404, message: 'Club not found' };
+  }
+
+  const patch: Record<string, any> = {
+    updated_at: new Date().toISOString(),
+  };
+
+  if (input.name !== undefined) {
+    patch.name = input.name;
+  }
+  if (input.description !== undefined) {
+    patch.description = input.description;
+  }
+
+  const rawHandleInput = input.clubId !== undefined ? input.clubId : input.tag;
+  if (rawHandleInput !== undefined) {
+    const sanitizedClubId = rawHandleInput.trim().replace(/^@/, '').toLowerCase();
+    const { data: dupClub, error: dupError } = await supabase
+      .from(CLUBS_TABLE)
+      .select('id, tag')
+      .ilike('tag', sanitizedClubId)
+      .neq('id', existing.id)
+      .maybeSingle();
+
+    if (dupError) throw dupError;
+    if (dupClub) {
+      throw { status: 409, message: `A club with clubId '${sanitizedClubId}' already exists` };
+    }
+    patch.tag = sanitizedClubId;
+  }
+
+  const effectiveScope = input.locationScope ?? normalizeLocationScope(existing.location_scope);
+  const effectiveCountry =
+    input.country !== undefined ? (input.country ?? null) : (existing.country ?? null);
+
+  if (effectiveScope === 'single' && !effectiveCountry) {
+    throw { status: 400, message: "country is required when locationScope is 'single'" };
+  }
+
+  if (input.locationScope !== undefined) {
+    patch.location_scope = input.locationScope;
+  }
+
+  if (effectiveScope === 'global') {
+    if (input.locationScope === 'global' || input.country !== undefined) {
+      patch.country = null;
+      patch.country_code = null;
+      patch.regions = [];
+    }
+    if (input.locationText !== undefined) {
+      patch.location_text = input.locationText ?? 'Global';
+    } else if (input.locationScope === 'global') {
+      patch.location_text = 'Global';
+    }
+  } else {
+    if (input.country !== undefined) {
+      patch.country = input.country ?? null;
+    }
+    if (input.countryCode !== undefined) {
+      patch.country_code = input.countryCode ?? null;
+    }
+    if (input.regions !== undefined) {
+      patch.regions = input.regions;
+    }
+    if (input.locationText !== undefined) {
+      patch.location_text = input.locationText ?? '';
+    }
+  }
+
+  if (input.theme !== undefined) {
+    patch.theme = input.theme;
+  }
+  if (input.isPrivate !== undefined) {
+    patch.is_private = input.isPrivate;
+  }
+  if (input.isOfficial !== undefined) {
+    patch.is_official = input.isOfficial;
+  }
+  if (input.isFeatured !== undefined) {
+    if (input.isFeatured && dbStatusToAdminStatus(existing.status) !== 'active') {
+      throw { status: 400, message: 'Only active (approved) clubs can be featured' };
+    }
+    patch.is_featured = input.isFeatured;
+    patch.featured_at = input.isFeatured ? new Date().toISOString() : null;
+  }
+
+  if (input.profileImageBase64 === null || input.profileImageUrl === null) {
+    patch.profile_image_url = null;
+  } else if (typeof input.profileImageBase64 === 'string' && input.profileImageBase64.trim()) {
+    const trimmed = input.profileImageBase64.trim();
+    patch.profile_image_url = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : await uploadValidatedBase64Image(`clubs/${existing.id}`, 'profile', trimmed, 'profileImageBase64');
+  } else if (typeof input.profileImageUrl === 'string' && input.profileImageUrl.trim()) {
+    patch.profile_image_url = input.profileImageUrl.trim();
+  }
+
+  if (input.heroImageBase64 === null || input.coverImageUrl === null) {
+    patch.cover_image_url = null;
+  } else if (typeof input.heroImageBase64 === 'string' && input.heroImageBase64.trim()) {
+    const trimmed = input.heroImageBase64.trim();
+    patch.cover_image_url = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : await uploadValidatedBase64Image(`clubs/${existing.id}`, 'cover', trimmed, 'heroImageBase64');
+  } else if (typeof input.coverImageUrl === 'string' && input.coverImageUrl.trim()) {
+    patch.cover_image_url = input.coverImageUrl.trim();
+  }
+
+  let { data: updated, error } = await supabase
+    .from(CLUBS_TABLE)
+    .update(patch)
+    .eq('id', existing.id)
+    .select('*')
+    .maybeSingle();
+
+  if (
+    error &&
+    (error.message?.includes('location_scope') ||
+      error.message?.includes('is_official') ||
+      error.message?.includes('is_featured') ||
+      error.message?.includes('featured_at'))
+  ) {
+    if (error.message?.includes('location_scope')) {
+      delete patch.location_scope;
+      delete patch.country;
+      delete patch.country_code;
+      delete patch.regions;
+    }
+    if (error.message?.includes('is_official')) delete patch.is_official;
+    if (error.message?.includes('is_featured') || error.message?.includes('featured_at')) {
+      delete patch.is_featured;
+      delete patch.featured_at;
+    }
+
+    const retry = await supabase
+      .from(CLUBS_TABLE)
+      .update(patch)
+      .eq('id', existing.id)
+      .select('*')
+      .maybeSingle();
+    updated = retry.data;
+    error = retry.error;
+  }
 
   if (error) throw error;
   if (!updated) {

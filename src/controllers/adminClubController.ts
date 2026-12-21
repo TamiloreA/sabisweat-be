@@ -394,6 +394,226 @@ export const createAdminClub = async (req: Request, res: Response, next: NextFun
   }
 };
 
+export const updateAdminClub = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = parseOptionalString(req.params.id);
+    if (!id) {
+      res.status(400).json({ success: false, message: 'Club id is required' });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const updateInput: adminClubService.AdminUpdateClubInput = {};
+
+    if (body.name !== undefined) {
+      if (typeof body.name !== 'string' || !body.name.trim()) {
+        res.status(400).json({ success: false, message: 'name must be a non-empty string' });
+        return;
+      }
+      const cleanName = body.name.trim();
+      if (cleanName.length > MAX_CLUB_NAME_LENGTH) {
+        res.status(400).json({
+          success: false,
+          message: `name must be at most ${MAX_CLUB_NAME_LENGTH} characters`,
+        });
+        return;
+      }
+      updateInput.name = cleanName;
+    }
+
+    if (body.clubId !== undefined) {
+      if (typeof body.clubId !== 'string' || !body.clubId.trim()) {
+        res.status(400).json({ success: false, message: 'clubId must be a non-empty string' });
+        return;
+      }
+      const cleanClubId = body.clubId.trim().replace(/^@/, '');
+      if (!CLUB_ID_SLUG_REGEX.test(cleanClubId)) {
+        res.status(400).json({
+          success: false,
+          message: 'clubId must be 2 to 50 characters using letters, numbers, dots, underscores, or hyphens',
+        });
+        return;
+      }
+      updateInput.clubId = cleanClubId;
+    }
+
+    if (body.tag !== undefined && body.clubId === undefined) {
+      if (typeof body.tag !== 'string' || !body.tag.trim()) {
+        res.status(400).json({ success: false, message: 'tag must be a non-empty string' });
+        return;
+      }
+      const cleanTag = body.tag.trim().replace(/^@/, '');
+      if (!CLUB_ID_SLUG_REGEX.test(cleanTag)) {
+        res.status(400).json({
+          success: false,
+          message: 'tag must be 2 to 50 characters using letters, numbers, dots, underscores, or hyphens',
+        });
+        return;
+      }
+      updateInput.tag = cleanTag;
+    }
+
+    if (body.description !== undefined) {
+      if (typeof body.description !== 'string' || !body.description.trim()) {
+        res.status(400).json({ success: false, message: 'description must be a non-empty string' });
+        return;
+      }
+      const cleanDescription = body.description.trim();
+      if (cleanDescription.length > MAX_CLUB_DESCRIPTION_LENGTH) {
+        res.status(400).json({
+          success: false,
+          message: `description must be at most ${MAX_CLUB_DESCRIPTION_LENGTH} characters`,
+        });
+        return;
+      }
+      updateInput.description = cleanDescription;
+    }
+
+    if (body.locationScope !== undefined) {
+      const normalizedScope = parseOptionalString(body.locationScope)?.toLowerCase();
+      if (!normalizedScope || !adminClubService.VALID_CLUB_LOCATION_SCOPES.has(normalizedScope as ClubLocationScope)) {
+        res.status(400).json({
+          success: false,
+          message: "locationScope must be one of 'single', 'multiple', or 'global'",
+        });
+        return;
+      }
+      updateInput.locationScope = normalizedScope as ClubLocationScope;
+    }
+
+    if (body.country !== undefined) {
+      if (body.country === null || body.country === '') {
+        updateInput.country = null;
+      } else if (typeof body.country === 'string') {
+        updateInput.country = body.country.trim();
+      } else {
+        res.status(400).json({ success: false, message: 'country must be a string or null' });
+        return;
+      }
+    }
+
+    if (body.countryCode !== undefined) {
+      if (body.countryCode === null || body.countryCode === '') {
+        updateInput.countryCode = null;
+      } else if (typeof body.countryCode === 'string') {
+        const cleanCountryCode = body.countryCode.trim().toUpperCase();
+        if (!ISO2_COUNTRY_CODE_REGEX.test(cleanCountryCode)) {
+          res.status(400).json({
+            success: false,
+            message: 'countryCode must be a 2-letter ISO code (e.g. NG, GB, US)',
+          });
+          return;
+        }
+        updateInput.countryCode = cleanCountryCode;
+      } else {
+        res.status(400).json({ success: false, message: 'countryCode must be a string or null' });
+        return;
+      }
+    }
+
+    if (body.regions !== undefined) {
+      if (!Array.isArray(body.regions)) {
+        res.status(400).json({ success: false, message: 'regions must be an array of strings' });
+        return;
+      }
+      updateInput.regions = body.regions.map((r: unknown) => String(r).trim()).filter(Boolean);
+    }
+
+    if (body.locationText !== undefined) {
+      if (body.locationText === null) {
+        updateInput.locationText = null;
+      } else if (typeof body.locationText === 'string') {
+        updateInput.locationText = body.locationText.trim();
+      } else {
+        res.status(400).json({ success: false, message: 'locationText must be a string or null' });
+        return;
+      }
+    } else if (
+      updateInput.locationScope &&
+      updateInput.locationScope !== 'global' &&
+      (updateInput.country !== undefined || updateInput.regions !== undefined)
+    ) {
+      const derivedLocation = [updateInput.regions?.[0], updateInput.country].filter(Boolean).join(', ');
+      if (derivedLocation) {
+        updateInput.locationText = derivedLocation;
+      }
+    }
+
+    if (body.theme !== undefined) {
+      const cleanTheme = parseOptionalString(body.theme)?.toLowerCase();
+      if (!cleanTheme || !adminClubService.VALID_CLUB_THEMES.has(cleanTheme)) {
+        res.status(400).json({
+          success: false,
+          message: `theme must be one of: ${Array.from(adminClubService.VALID_CLUB_THEMES).join(', ')}`,
+        });
+        return;
+      }
+      updateInput.theme = cleanTheme;
+    }
+
+    if (body.isPrivate !== undefined) {
+      if (typeof body.isPrivate !== 'boolean') {
+        res.status(400).json({ success: false, message: 'isPrivate must be a boolean' });
+        return;
+      }
+      updateInput.isPrivate = body.isPrivate;
+    }
+    if (body.isOfficial !== undefined) {
+      if (typeof body.isOfficial !== 'boolean') {
+        res.status(400).json({ success: false, message: 'isOfficial must be a boolean' });
+        return;
+      }
+      updateInput.isOfficial = body.isOfficial;
+    }
+    if (body.isFeatured !== undefined) {
+      if (typeof body.isFeatured !== 'boolean') {
+        res.status(400).json({ success: false, message: 'isFeatured must be a boolean' });
+        return;
+      }
+      updateInput.isFeatured = body.isFeatured;
+    }
+
+    if (body.profileImageBase64 === null) {
+      updateInput.profileImageBase64 = null;
+    } else if (typeof body.profileImageBase64 === 'string' && body.profileImageBase64.trim()) {
+      const trimmed = body.profileImageBase64.trim();
+      if (!/^https?:\/\//i.test(trimmed)) {
+        validateAndParseBase64Image(trimmed, 'profileImageBase64');
+      }
+      updateInput.profileImageBase64 = trimmed;
+    } else if (body.profileImageUrl !== undefined) {
+      updateInput.profileImageUrl = body.profileImageUrl === null || body.profileImageUrl === ''
+        ? null
+        : String(body.profileImageUrl).trim();
+    }
+
+    const rawCoverBase64 =
+      body.heroImageBase64 !== undefined ? body.heroImageBase64 : body.coverImageBase64;
+    if (rawCoverBase64 === null) {
+      updateInput.heroImageBase64 = null;
+    } else if (typeof rawCoverBase64 === 'string' && rawCoverBase64.trim()) {
+      const trimmed = rawCoverBase64.trim();
+      if (!/^https?:\/\//i.test(trimmed)) {
+        validateAndParseBase64Image(trimmed, 'heroImageBase64');
+      }
+      updateInput.heroImageBase64 = trimmed;
+    } else if (body.coverImageUrl !== undefined) {
+      updateInput.coverImageUrl = body.coverImageUrl === null || body.coverImageUrl === ''
+        ? null
+        : String(body.coverImageUrl).trim();
+    }
+
+    const updatedClub = await adminClubService.updateAdminClub(id, updateInput);
+    res.status(200).json({ success: true, ...updatedClub, data: updatedClub });
+  } catch (error: any) {
+    if (error?.status) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
+    next(error);
+  }
+};
+
 export const listAdminClubReports = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
