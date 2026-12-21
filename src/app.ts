@@ -10,7 +10,7 @@ import healthRoutes from './routes/healthRoutes';
 import homeRoutes from './routes/homeRoutes';
 import pointsRoutes from './routes/pointsRoutes';
 import pushRoutes from './routes/pushRoutes';
-import communityRoutes from './routes/communityRoutes';
+import communityRoutes, { clubRouter } from './routes/communityRoutes';
 import newsRoutes from './routes/newsRoutes';
 import triviaRoutes from './routes/triviaRoutes';
 import triviaStudioRoutes from './routes/triviaStudioRoutes';
@@ -87,6 +87,10 @@ app.use('/api/v1/admin/push', adminPushRoutes);
 // Community — also at root to match the mobile app's existing paths
 app.use('/community', communityRoutes);
 app.use('/api/v1/community', communityRoutes);
+
+// Clubs — canonical /clubs alias for deep links and direct club routes
+app.use('/clubs', clubRouter);
+app.use('/api/v1/clubs', clubRouter);
 
 // News — also at root to match the mobile app's existing paths
 app.use('/news', newsRoutes);

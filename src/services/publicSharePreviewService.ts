@@ -1,4 +1,5 @@
 import { supabase } from '../config/database';
+import { tryResolveStrictEntityId } from '../utils/shortIdResolver';
 
 export const SUPPORTED_SHARE_PREVIEW_TYPES = [
   'challenges',
@@ -199,12 +200,19 @@ async function getPostPreview(id: string): Promise<PublicSharePreview | null> {
   return { title, description, imageUrl };
 }
 
+const PREVIEW_TYPE_TO_TABLE: Record<SharePreviewType, 'challenges' | 'clubs' | 'news' | 'posts'> = {
+  challenges: 'challenges',
+  clubs: 'clubs',
+  news: 'news',
+  posts: 'posts',
+};
+
 export async function getPublicSharePreview(
   type: SharePreviewType,
   id: string
 ): Promise<PublicSharePreview | null> {
-  if (!isValidUuid(id)) return null;
-  const normalizedId = id.trim();
+  const normalizedId = await tryResolveStrictEntityId(PREVIEW_TYPE_TO_TABLE[type], id);
+  if (!normalizedId) return null;
 
   switch (type) {
     case 'challenges':

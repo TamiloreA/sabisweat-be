@@ -25,6 +25,15 @@ import type { CompletedChallengeDetail } from '../models/achievementModel';
 import { handleChallengeCreatedEvent } from './notificationEventService';
 import { getGeoPriority } from '../utils/geoHierarchy';
 import { recordPointsTransaction } from './pointsService';
+import {
+  isFullUuid,
+  isShortId,
+  isInvalidUuidDbError,
+  resolveChallengeIdOrThrow,
+  resolveClubIdOrThrow,
+  tryResolveChallengeId,
+  resolveUuidFromShortId,
+} from '../utils/shortIdResolver';
 
 const CHALLENGES_TABLE = 'challenges';
 const PARTICIPANTS_TABLE = 'challenge_participants';
@@ -34,17 +43,6 @@ const CLUBS_TABLE = 'clubs';
 const CLUB_MEMBERS_TABLE = 'club_members';
 const IMAGES_BUCKET = 'community-images';
 const OFFICIAL_SABI_SWEAT_LOGO_PATH = 'brand/sabi-sweat-logo.png';
-
-function isInvalidUuidDbError(error: any): boolean {
-  return (
-    error?.code === '22P02' ||
-    /invalid input syntax for type uuid/i.test(String(error?.message || ''))
-  );
-}
-
-function isReservedNonUuidId(value: string): boolean {
-  return typeof value !== 'string' || !value.trim() || value.trim().toLowerCase() === 'leaderboard';
-}
 
 export function getOfficialSabiSweatLogoUrl(): string | undefined {
   const configured = process.env.SABI_SWEAT_LOGO_URL?.trim();
@@ -909,30 +907,48 @@ export async function getChallengesByClubId(
   userId?: string,
   options?: ClubChallengesOptions
 ): Promise<ChallengeResponse[]> {
-  // 1. Resolve club ID and ensure club exists
-  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clubId);
+  // 1. Resolve club ID (full UUID, 8-char shortId, or @handle/tag) and ensure club exists
+  const trimmedClubId = typeof clubId === 'string' ? clubId.trim() : '';
+  if (!trimmedClubId) {
+    throw { status: 404, message: 'Club not found' };
+  }
+
   let resolvedClub: ClubHostInfo | null = null;
-  if (!isUuid) {
-    const sanitizedTag = clubId.replace(/^@/, '');
-    const { data: club } = await supabase
+  if (isFullUuid(trimmedClubId)) {
+    const { data: club, error } = await supabase
       .from(CLUBS_TABLE)
       .select('id, name, profile_image_url, theme')
-      .eq('tag', sanitizedTag)
+      .eq('id', trimmedClubId)
       .maybeSingle();
-    if (!club) {
-      throw { status: 404, message: 'Club not found' };
-    }
-    resolvedClub = club as ClubHostInfo;
+    if (error && !isInvalidUuidDbError(error)) throw error;
+    resolvedClub = club as ClubHostInfo | null;
   } else {
-    const { data: club } = await supabase
-      .from(CLUBS_TABLE)
-      .select('id, name, profile_image_url, theme')
-      .eq('id', clubId)
-      .maybeSingle();
-    if (!club) {
-      throw { status: 404, message: 'Club not found' };
+    if (isShortId(trimmedClubId)) {
+      const resolvedUuid = await resolveUuidFromShortId('clubs', trimmedClubId);
+      if (resolvedUuid) {
+        const { data: club, error } = await supabase
+          .from(CLUBS_TABLE)
+          .select('id, name, profile_image_url, theme')
+          .eq('id', resolvedUuid)
+          .maybeSingle();
+        if (error && !isInvalidUuidDbError(error)) throw error;
+        resolvedClub = club as ClubHostInfo | null;
+      }
     }
-    resolvedClub = club as ClubHostInfo;
+
+    if (!resolvedClub) {
+      const sanitizedTag = trimmedClubId.replace(/^@/, '');
+      const { data: club } = await supabase
+        .from(CLUBS_TABLE)
+        .select('id, name, profile_image_url, theme')
+        .eq('tag', sanitizedTag)
+        .maybeSingle();
+      resolvedClub = club as ClubHostInfo | null;
+    }
+  }
+
+  if (!resolvedClub) {
+    throw { status: 404, message: 'Club not found' };
   }
   const resolvedClubId = resolvedClub.id;
 
@@ -1007,10 +1023,11 @@ export async function getChallengesByClubId(
  * Returns a single challenge with user's join status and progress.
  */
 export async function getChallengeById(
-  challengeId: string,
+  rawChallengeId: string,
   userId: string
 ): Promise<ChallengeResponse | null> {
-  if (isReservedNonUuidId(challengeId)) return null;
+  const challengeId = await tryResolveChallengeId(rawChallengeId);
+  if (!challengeId) return null;
 
   // 1. Get challenge
   const { data: challenge, error: cError } = await supabase
@@ -1094,12 +1111,10 @@ export async function getChallengeById(
  * POST /challenges/:id/join
  */
 export async function joinChallenge(
-  challengeId: string,
+  rawChallengeId: string,
   userId: string
 ): Promise<{ ok: boolean }> {
-  if (isReservedNonUuidId(challengeId)) {
-    throw { status: 404, message: 'Challenge not found' };
-  }
+  const challengeId = await resolveChallengeIdOrThrow(rawChallengeId);
 
   // Check challenge exists
   const { data: challenge, error: cError } = await supabase
@@ -1148,12 +1163,10 @@ export async function joinChallenge(
  * POST /challenges/:id/leave
  */
 export async function leaveChallenge(
-  challengeId: string,
+  rawChallengeId: string,
   userId: string
 ): Promise<{ ok: boolean }> {
-  if (isReservedNonUuidId(challengeId)) {
-    throw { status: 404, message: 'Challenge not found' };
-  }
+  const challengeId = await resolveChallengeIdOrThrow(rawChallengeId);
 
   const { error } = await supabase
     .from(PARTICIPANTS_TABLE)
@@ -1176,14 +1189,12 @@ export async function leaveChallenge(
  * GET /challenges/:id/leaderboard
  */
 export async function getLeaderboard(
-  challengeId: string,
+  rawChallengeId: string,
   page: number = 0,
   size: number = 20,
   currentUserId?: string
 ): Promise<LeaderboardResponse> {
-  if (isReservedNonUuidId(challengeId)) {
-    throw { status: 404, message: 'Challenge not found' };
-  }
+  const challengeId = await resolveChallengeIdOrThrow(rawChallengeId);
 
   // 1. Get challenge dates and goal configuration
   const { data: challenge, error: cError } = await supabase
@@ -1358,14 +1369,12 @@ export interface ChallengeParticipantsResponse {
  * who has joined without exposing a pre-start leaderboard.
  */
 export async function getChallengeParticipants(
-  challengeId: string,
+  rawChallengeId: string,
   page: number = 0,
   size: number = 50,
   currentUserId?: string
 ): Promise<ChallengeParticipantsResponse> {
-  if (isReservedNonUuidId(challengeId)) {
-    throw { status: 404, message: 'Challenge not found' };
-  }
+  const challengeId = await resolveChallengeIdOrThrow(rawChallengeId);
 
   const { data: challenge, error: cError } = await supabase
     .from(CHALLENGES_TABLE)
@@ -1440,12 +1449,10 @@ export async function getChallengeParticipants(
  * POST /challenges/:id/claim
  */
 export async function claimReward(
-  challengeId: string,
+  rawChallengeId: string,
   userId: string
 ): Promise<{ ok: boolean }> {
-  if (isReservedNonUuidId(challengeId)) {
-    throw { status: 404, message: 'Challenge not found' };
-  }
+  const challengeId = await resolveChallengeIdOrThrow(rawChallengeId);
 
   // 1. Get challenge
   const { data: challenge, error: cError } = await supabase
@@ -1547,24 +1554,37 @@ export async function createChallenge(
 
   // If club specified, verify club & verify user is admin
   if (input.hostClubId) {
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.hostClubId);
+    const trimmedHostClubId = input.hostClubId.trim();
     let club: any = null;
 
-    if (!isUuid) {
-      const sanitizedTag = input.hostClubId.replace(/^@/, '');
+    if (isFullUuid(trimmedHostClubId)) {
       const { data } = await supabase
         .from(CLUBS_TABLE)
         .select('id, name, profile_image_url, theme, status')
-        .eq('tag', sanitizedTag)
+        .eq('id', trimmedHostClubId)
         .maybeSingle();
       club = data;
     } else {
-      const { data } = await supabase
-        .from(CLUBS_TABLE)
-        .select('id, name, profile_image_url, theme, status')
-        .eq('id', input.hostClubId)
-        .maybeSingle();
-      club = data;
+      if (isShortId(trimmedHostClubId)) {
+        const resolvedUuid = await resolveUuidFromShortId('clubs', trimmedHostClubId);
+        if (resolvedUuid) {
+          const { data } = await supabase
+            .from(CLUBS_TABLE)
+            .select('id, name, profile_image_url, theme, status')
+            .eq('id', resolvedUuid)
+            .maybeSingle();
+          club = data;
+        }
+      }
+      if (!club) {
+        const sanitizedTag = trimmedHostClubId.replace(/^@/, '');
+        const { data } = await supabase
+          .from(CLUBS_TABLE)
+          .select('id, name, profile_image_url, theme, status')
+          .eq('tag', sanitizedTag)
+          .maybeSingle();
+        club = data;
+      }
     }
 
     if (!club) {
@@ -1615,11 +1635,13 @@ export async function createChallenge(
   });
 
   // Validate co-host club if provided (must exist and be approved)
+  let resolvedCoHostClubId: string | null = null;
   if (input.coHostClubId) {
+    resolvedCoHostClubId = await resolveClubIdOrThrow(input.coHostClubId);
     const { data: coClub } = await supabase
       .from(CLUBS_TABLE)
       .select('id, name, profile_image_url, theme, status')
-      .eq('id', input.coHostClubId)
+      .eq('id', resolvedCoHostClubId)
       .maybeSingle();
 
     if (!coClub) {
@@ -1695,7 +1717,7 @@ export async function createChallenge(
     host_name: hostName ?? null,
     host_logo_url: hostLogoUrl ?? null,
     host_club_id: hostClubId,
-    co_host_club_id: input.coHostClubId ?? null,
+    co_host_club_id: resolvedCoHostClubId ?? input.coHostClubId ?? null,
     is_official: Boolean(input.isOfficial),
     is_featured: Boolean(input.isFeatured),
     featured_at: input.isFeatured ? new Date().toISOString() : null,
@@ -1850,13 +1872,11 @@ export async function getCompletedChallenges(userId: string): Promise<CompletedC
  * Returns participants who have met the challenge goal.
  */
 export async function getQualifiedParticipants(
-  challengeId: string,
+  rawChallengeId: string,
   page: number = 1,
   size: number = 20
 ): Promise<QualifiedParticipantsResponse> {
-  if (isReservedNonUuidId(challengeId)) {
-    throw { status: 404, message: 'Challenge not found' };
-  }
+  const challengeId = await resolveChallengeIdOrThrow(rawChallengeId);
 
   const currentPage = Math.max(1, page);
   const pageSize = Math.max(1, Math.min(100, size));
@@ -2011,13 +2031,11 @@ export async function getQualifiedParticipants(
  * Applies EXCLUSIVELY to official Sabi Sweat challenges that have a prize draw.
  */
 export async function subscribeAnnouncement(
-  challengeId: string,
+  rawChallengeId: string,
   userId: string,
   notify: boolean
 ): Promise<{ subscribed: boolean }> {
-  if (isReservedNonUuidId(challengeId)) {
-    throw { status: 404, message: 'Challenge not found' };
-  }
+  const challengeId = await resolveChallengeIdOrThrow(rawChallengeId);
 
   // 1. Verify challenge exists and is eligible (official Sabi Sweat challenge with prize draw)
   const { data: challenge, error: cErr } = await supabase

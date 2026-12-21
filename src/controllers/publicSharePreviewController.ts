@@ -4,6 +4,7 @@ import {
   isValidSharePreviewType,
   isValidUuid,
 } from '../services/publicSharePreviewService';
+import { isShortId } from '../utils/shortIdResolver';
 
 export async function getSharePreview(
   req: Request,
@@ -23,7 +24,7 @@ export async function getSharePreview(
       return;
     }
 
-    if (!isValidUuid(rawId)) {
+    if (!isValidUuid(rawId) && !isShortId(rawId)) {
       res.setHeader('Cache-Control', 'no-store');
       res.status(404).json({
         error: 'not_found',

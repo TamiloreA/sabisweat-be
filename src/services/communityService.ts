@@ -40,6 +40,11 @@ import { getGeoPriority } from '../utils/geoHierarchy';
 import { uploadBase64Image } from '../utils/imageUpload';
 import { resolveAvatarIdToUrl, SUPABASE_MEDIA_URL } from '../utils/avatarResolver';
 import { resolveOfficialAuthorMeta } from '../utils/officialAuthors';
+import {
+  isInvalidUuidDbError,
+  resolveClubIdOrThrow,
+  tryResolveClubId,
+} from '../utils/shortIdResolver';
 
 const POSTS_TABLE = 'posts';
 const LIKES_TABLE = 'community_likes';
@@ -59,15 +64,11 @@ const IMAGES_BUCKET = 'community-images';
 
 const DATA_URL_PREFIX = /^data:(image\/[\w+.-]+);base64,/;
 
-function isInvalidUuidDbError(error: any): boolean {
-  return (
-    error?.code === '22P02' ||
-    /invalid input syntax for type uuid/i.test(String(error?.message || ''))
-  );
-}
-
-function isReservedNonUuidId(value: string): boolean {
-  return typeof value !== 'string' || !value.trim() || value.trim().toLowerCase() === 'leaderboard';
+function notFoundClubError(): Error & { status: number; statusCode: number } {
+  const err: any = new Error('Club not found');
+  err.status = 404;
+  err.statusCode = 404;
+  return err;
 }
 
 interface ProfileRow {
@@ -218,13 +219,18 @@ function resolvePostTags(post: any): { tag?: string; tags?: string[] } {
 export async function createPost(input: CreatePostInput, author: AuthClaims): Promise<CreatePostResult> {
   await ensureProfile(author);
 
-  if (input.clubId) {
-    const { data: membership } = await supabase
+  let resolvedClubId: string | null = null;
+  if (input.clubId && input.clubId.trim() !== '') {
+    resolvedClubId = await resolveClubIdOrThrow(input.clubId);
+    const { data: membership, error: memberErr } = await supabase
       .from(CLUB_MEMBERS_TABLE)
       .select('role')
-      .eq('club_id', input.clubId)
+      .eq('club_id', resolvedClubId)
       .eq('user_id', author.sub)
       .single();
+    if (memberErr && isInvalidUuidDbError(memberErr)) {
+      throw notFoundClubError();
+    }
     if (!membership) {
       throw new Error('You must be a member of this club to post.');
     }
@@ -234,7 +240,7 @@ export async function createPost(input: CreatePostInput, author: AuthClaims): Pr
       const { data: clubRow } = await supabase
         .from(CLUBS_TABLE)
         .select('members_can_post')
-        .eq('id', input.clubId)
+        .eq('id', resolvedClubId)
         .single();
 
       if (clubRow && clubRow.members_can_post === false) {
@@ -266,7 +272,7 @@ export async function createPost(input: CreatePostInput, author: AuthClaims): Pr
     images_url: imagesUrl,
     author_id: author.sub,
     user_id: author.sub,
-    club_id: (input.clubId && input.clubId.trim() !== '') ? input.clubId : null,
+    club_id: resolvedClubId,
   };
 
   let includeTagsColumn = true;
@@ -324,7 +330,7 @@ export async function createPost(input: CreatePostInput, author: AuthClaims): Pr
       tags: tagsList,
       images_url: imagesUrl,
       author_id: author.sub,
-      club_id: (input.clubId && input.clubId.trim() !== '') ? input.clubId : null,
+      club_id: resolvedClubId,
     };
     insertRes = await supabase
       .from('community_posts')
@@ -404,7 +410,6 @@ export async function getFeed(page: number, size: number, userId?: string): Prom
   if (!posts?.length) return { data: [], page, size };
 
   const postIds = posts.map((post) => post.id);
-
   const [profileMap, likesRes, commentsRes] = await Promise.all([
     fetchProfilesMap(posts.map((post) => post.author_id || post.user_id)),
     supabase.from(LIKES_TABLE).select('post_id, user_id').in('post_id', postIds),
@@ -449,14 +454,18 @@ export async function getFeed(page: number, size: number, userId?: string): Prom
   return { data: feed, page, size };
 }
 
-export async function getClubPosts(clubId: string, page: number, size: number, userId?: string): Promise<FeedResult> {
+export async function getClubPosts(rawClubId: string, page: number, size: number, userId?: string): Promise<FeedResult> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   if (userId) {
-    const { data: membership } = await supabase
+    const { data: membership, error: memberErr } = await supabase
       .from(CLUB_MEMBERS_TABLE)
       .select('role')
       .eq('club_id', clubId)
       .eq('user_id', userId)
       .single();
+    if (memberErr && isInvalidUuidDbError(memberErr)) {
+      throw notFoundClubError();
+    }
     if (!membership) {
       throw new Error('Access Denied: You must be a member of this club to view its posts.');
     }
@@ -483,11 +492,13 @@ export async function getClubPosts(clubId: string, page: number, size: number, u
     error = fb.error;
   }
 
-  if (error) throw error;
+  if (error) {
+    if (isInvalidUuidDbError(error)) throw notFoundClubError();
+    throw error;
+  }
   if (!posts?.length) return { data: [], page, size };
 
   const postIds = posts.map((post) => post.id);
-
   const [profileMap, likesRes, commentsRes, pollOptionsRes, pollVotesRes] = await Promise.all([
     fetchProfilesMap(posts.map((post) => post.author_id || post.user_id)),
     supabase.from(LIKES_TABLE).select('post_id, user_id').in('post_id', postIds),
@@ -711,7 +722,7 @@ async function updateClubMembersCount(clubId: string) {
 }
 
 export async function updateClubNotificationPreference(
-  clubId: string,
+  rawClubId: string,
   userId: string,
   preference: string
 ): Promise<{ success: boolean; clubId: string; notificationPreference: string }> {
@@ -722,6 +733,8 @@ export async function updateClubNotificationPreference(
     throw err;
   }
 
+  const clubId = await resolveClubIdOrThrow(rawClubId);
+
   // Verify that the user is an active member of this club
   const { data: member, error: mErr } = await supabase
     .from(CLUB_MEMBERS_TABLE)
@@ -730,7 +743,10 @@ export async function updateClubNotificationPreference(
     .eq('user_id', userId)
     .maybeSingle();
 
-  if (mErr) throw mErr;
+  if (mErr) {
+    if (isInvalidUuidDbError(mErr)) throw notFoundClubError();
+    throw mErr;
+  }
   if (!member) {
     const err: any = new Error('User is not a member of this club');
     err.status = 404;
@@ -752,14 +768,20 @@ export async function updateClubNotificationPreference(
   };
 }
 
-export async function updateClubDescription(clubId: string, description: string, userId: string) {
+export async function updateClubDescription(rawClubId: string, description: string, userId: string) {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
+
   // First verify user is admin
-  const { data: member } = await supabase
+  const { data: member, error: memberErr } = await supabase
     .from(CLUB_MEMBERS_TABLE)
     .select('role')
     .eq('club_id', clubId)
     .eq('user_id', userId)
     .single();
+
+  if (memberErr && isInvalidUuidDbError(memberErr)) {
+    throw notFoundClubError();
+  }
 
   if (!member || member.role !== 'admin') {
     throw new Error('Only club admins can update the description');
@@ -772,11 +794,15 @@ export async function updateClubDescription(clubId: string, description: string,
     .select()
     .single();
 
-  if (error) throw error;
+  if (error) {
+    if (isInvalidUuidDbError(error)) throw notFoundClubError();
+    throw error;
+  }
   return data;
 }
 
-export async function getClubMembers(clubId: string, page: number, size: number) {
+export async function getClubMembers(rawClubId: string, page: number, size: number) {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   const from = (page - 1) * size;
   const to = from + size - 1;
 
@@ -801,7 +827,10 @@ export async function getClubMembers(clubId: string, page: number, size: number)
     .order('joined_at', { ascending: false })
     .range(from, to);
 
-  if (error) throw error;
+  if (error) {
+    if (isInvalidUuidDbError(error)) throw notFoundClubError();
+    throw error;
+  }
 
   return {
     data: (members ?? []).map((m: any) => ({
@@ -1448,8 +1477,9 @@ export async function getClubs(
   };
 }
 
-export async function getClubById(clubId: string, userId?: string): Promise<ClubDetail | null> {
-  if (isReservedNonUuidId(clubId)) return null;
+export async function getClubById(rawClubId: string, userId?: string): Promise<ClubDetail | null> {
+  const clubId = await tryResolveClubId(rawClubId);
+  if (!clubId) return null;
 
   const { data: club, error } = await supabase
     .from(CLUBS_TABLE)
@@ -1525,15 +1555,20 @@ export async function getClubById(clubId: string, userId?: string): Promise<Club
   };
 }
 
-export async function createClubEvent(clubId: string, input: CreateEventInput, author: AuthClaims): Promise<ClubEvent> {
+export async function createClubEvent(rawClubId: string, input: CreateEventInput, author: AuthClaims): Promise<ClubEvent> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   await ensureProfileExists(author.sub);
 
-  const { data: membership } = await supabase
+  const { data: membership, error: memberErr } = await supabase
     .from(CLUB_MEMBERS_TABLE)
     .select('role')
     .eq('club_id', clubId)
     .eq('user_id', author.sub)
     .single();
+
+  if (memberErr && isInvalidUuidDbError(memberErr)) {
+    throw notFoundClubError();
+  }
 
   if (!membership || membership.role !== 'admin') {
     throw new Error('Only club admins can create events.');
@@ -1553,7 +1588,10 @@ export async function createClubEvent(clubId: string, input: CreateEventInput, a
     .select()
     .single();
 
-  if (error) throw error;
+  if (error) {
+    if (isInvalidUuidDbError(error)) throw notFoundClubError();
+    throw error;
+  }
 
   if (data?.id) {
     handleClubEventCreatedEvent(data.id).catch((err) =>
@@ -1576,14 +1614,18 @@ export async function createClubEvent(clubId: string, input: CreateEventInput, a
   };
 }
 
-export async function getClubEvents(clubId: string, userId?: string): Promise<ClubEvent[]> {
+export async function getClubEvents(rawClubId: string, userId?: string): Promise<ClubEvent[]> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   const { data: events, error } = await supabase
     .from(CLUB_EVENTS_TABLE)
     .select('*')
     .eq('club_id', clubId)
     .order('start_at', { ascending: true });
 
-  if (error) throw error;
+  if (error) {
+    if (isInvalidUuidDbError(error)) throw notFoundClubError();
+    throw error;
+  }
   if (!events?.length) return [];
 
   const eventIds = events.map(e => e.id);
@@ -1693,10 +1735,11 @@ function mapRpcJoinError(errorCode: string, message: string): never {
 }
 
 export async function requestJoinClub(
-  clubId: string,
+  rawClubId: string,
   userId: string,
   joinCode?: string
 ): Promise<JoinClubResult> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   const normalizedCode = normalizeClubJoinCode(joinCode);
 
   // Fast path: single-round-trip atomic Postgres RPC
@@ -1733,6 +1776,7 @@ export async function requestJoinClub(
       rpcErr?.code === 'PGRST202' ||
       (typeof rpcErr?.message === 'string' && rpcErr.message.includes('join_club_atomic'));
     if (rpcErr && !isMissingRpc) {
+      if (isInvalidUuidDbError(rpcErr)) throw notFoundClubError();
       throw rpcErr;
     }
   }
@@ -1913,6 +1957,7 @@ export async function joinClubByCode(
       rpcErr?.code === 'PGRST202' ||
       (typeof rpcErr?.message === 'string' && rpcErr.message.includes('join_club_atomic'));
     if (rpcErr && !isMissingRpc) {
+      if (isInvalidUuidDbError(rpcErr)) throw notFoundClubError();
       throw rpcErr;
     }
   }
@@ -1932,10 +1977,11 @@ export async function joinClubByCode(
 }
 
 export async function updateClubJoinCode(
-  clubId: string,
+  rawClubId: string,
   userId: string,
   input: { joinCode?: string | null; generate?: boolean }
 ): Promise<{ joinCode: string | null; hasJoinCode: boolean }> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   // Parallel club + admin verification
   const [clubRes, memberRes] = await Promise.all([
     supabase
@@ -2015,7 +2061,8 @@ export async function updateClubJoinCode(
   return { joinCode: validatedCode, hasJoinCode: true };
 }
 
-export async function leaveClub(clubId: string, userId: string): Promise<JoinClubResult> {
+export async function leaveClub(rawClubId: string, userId: string): Promise<JoinClubResult> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   // 1. Fetch club to check existence and ownership
   const { data: club, error: clubErr } = await supabase
     .from(CLUBS_TABLE)
@@ -2023,7 +2070,10 @@ export async function leaveClub(clubId: string, userId: string): Promise<JoinClu
     .eq('id', clubId)
     .maybeSingle();
 
-  if (clubErr) throw clubErr;
+  if (clubErr) {
+    if (isInvalidUuidDbError(clubErr)) throw notFoundClubError();
+    throw clubErr;
+  }
   if (!club) {
     const err: any = new Error('Club not found');
     err.statusCode = 404;
@@ -2078,16 +2128,21 @@ export async function leaveClub(clubId: string, userId: string): Promise<JoinClu
 }
 
 export async function cancelJoinRequest(
-  clubId: string,
+  rawClubId: string,
   userId: string
 ): Promise<CancelJoinRequestResult> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   // 1. Verify if user is already an active member of this club
-  const { data: existingMember } = await supabase
+  const { data: existingMember, error: memberErr } = await supabase
     .from(CLUB_MEMBERS_TABLE)
     .select('user_id')
     .eq('club_id', clubId)
     .eq('user_id', userId)
     .maybeSingle();
+
+  if (memberErr && isInvalidUuidDbError(memberErr)) {
+    throw notFoundClubError();
+  }
 
   if (existingMember) {
     const error: any = new Error('User is already an active member of this club');
@@ -2103,7 +2158,10 @@ export async function cancelJoinRequest(
     .eq('user_id', userId)
     .maybeSingle();
 
-  if (fetchError) throw fetchError;
+  if (fetchError) {
+    if (isInvalidUuidDbError(fetchError)) throw notFoundClubError();
+    throw fetchError;
+  }
 
   if (!existingRequest) {
     const error: any = new Error('No active or pending join request exists for this user in this club');
@@ -2133,7 +2191,8 @@ export async function cancelJoinRequest(
   };
 }
 
-export async function getClubJoinRequests(clubId: string, adminUserId: string) {
+export async function getClubJoinRequests(rawClubId: string, adminUserId: string) {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   // Check if admin
   await verifyClubAdmin(clubId, adminUserId);
 
@@ -2178,7 +2237,8 @@ export async function getClubJoinRequests(clubId: string, adminUserId: string) {
   }));
 }
 
-export async function resolveJoinRequest(clubId: string, adminUserId: string, targetUserId: string, status: 'approved' | 'rejected') {
+export async function resolveJoinRequest(rawClubId: string, adminUserId: string, targetUserId: string, status: 'approved' | 'rejected') {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   // Check if admin
   await verifyClubAdmin(clubId, adminUserId);
 
@@ -2208,11 +2268,12 @@ export async function resolveJoinRequest(clubId: string, adminUserId: string, ta
 }
 
 export async function resolveBulkJoinRequests(
-  clubId: string,
+  rawClubId: string,
   adminUserId: string,
   status: 'approved' | 'rejected',
   userIds?: string[]
 ): Promise<{ success: boolean; message: string; count: number }> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   await verifyClubAdmin(clubId, adminUserId);
 
   let query = supabase
@@ -2272,22 +2333,30 @@ export async function resolveBulkJoinRequests(
 }
 
 async function verifyClubAdmin(clubId: string, userId: string): Promise<void> {
-  const { data: member } = await supabase
+  const { data: member, error: memberErr } = await supabase
     .from(CLUB_MEMBERS_TABLE)
     .select('role')
     .eq('club_id', clubId)
     .eq('user_id', userId)
     .maybeSingle();
 
+  if (memberErr && isInvalidUuidDbError(memberErr)) {
+    throw notFoundClubError();
+  }
+
   if (member && member.role === 'admin') {
     return;
   }
 
-  const { data: club } = await supabase
+  const { data: club, error: clubErr } = await supabase
     .from(CLUBS_TABLE)
     .select('created_by')
     .eq('id', clubId)
     .maybeSingle();
+
+  if (clubErr && isInvalidUuidDbError(clubErr)) {
+    throw notFoundClubError();
+  }
 
   if (club && club.created_by === userId) {
     return;
@@ -2299,10 +2368,11 @@ async function verifyClubAdmin(clubId: string, userId: string): Promise<void> {
 }
 
 export async function updateClubCoverImage(
-  clubId: string,
+  rawClubId: string,
   coverImageBase64: string,
   userId: string
 ): Promise<{ success: boolean; message: string }> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   await verifyClubAdmin(clubId, userId);
 
   const parsed = parseBase64Image(coverImageBase64);
@@ -2335,10 +2405,11 @@ export async function updateClubCoverImage(
 }
 
 export async function createClubAnnouncement(
-  clubId: string,
+  rawClubId: string,
   input: CreateAnnouncementInput,
   userId: string
 ): Promise<{ success: boolean; message: string }> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   await verifyClubAdmin(clubId, userId);
 
   const content = input.content?.trim();
@@ -2402,11 +2473,12 @@ export async function createClubAnnouncement(
 }
 
 export async function getClubAnnouncements(
-  clubId: string,
+  rawClubId: string,
   userId: string,
   page: number = 1,
   size: number = 20
 ): Promise<ClubAnnouncement[]> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   const from = (page - 1) * size;
   const to = from + size - 1;
 
@@ -2419,6 +2491,7 @@ export async function getClubAnnouncements(
 
   if (error) {
     if (error.code === '42P01') return [];
+    if (isInvalidUuidDbError(error)) throw notFoundClubError();
     throw error;
   }
 
@@ -2448,17 +2521,21 @@ export async function getClubAnnouncements(
 }
 
 export async function reportClub(
-  clubId: string,
+  rawClubId: string,
   input: ReportClubInput,
   reporterId: string
 ): Promise<{ success: boolean; message: string }> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   const { data: club, error: clubError } = await supabase
     .from(CLUBS_TABLE)
     .select('id')
     .eq('id', clubId)
     .maybeSingle();
 
-  if (clubError) throw clubError;
+  if (clubError) {
+    if (isInvalidUuidDbError(clubError)) throw notFoundClubError();
+    throw clubError;
+  }
   if (!club) {
     const err: any = new Error('Club not found');
     err.status = 404;
@@ -2747,10 +2824,11 @@ function mapLeaderboardUser(profile: ProfileRow | undefined, userId: string) {
 }
 
 export async function updateClubSettings(
-  clubId: string,
+  rawClubId: string,
   settings: ClubSettings,
   userId: string
 ): Promise<ClubDetail> {
+  const clubId = await resolveClubIdOrThrow(rawClubId);
   const { data: club, error: cErr } = await supabase
     .from(CLUBS_TABLE)
     .select('*')
@@ -2812,15 +2890,13 @@ export async function updateClubSettings(
 }
 
 export async function getClubLeaderboard(
-  clubId: string,
+  rawClubId: string,
   monthStr?: string,
   page: number = 0,
   size: number = 20,
   currentUserId?: string
 ): Promise<ClubLeaderboardResponse> {
-  if (isReservedNonUuidId(clubId)) {
-    throw { status: 404, message: 'Club not found' };
-  }
+  const clubId = await resolveClubIdOrThrow(rawClubId);
 
   const { data: club, error: cErr } = await supabase
     .from(CLUBS_TABLE)

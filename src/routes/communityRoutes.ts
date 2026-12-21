@@ -42,6 +42,7 @@ import { getClubChallenges, createChallenge } from '../controllers/challengeCont
 import { requireAuth } from '../middleware/auth';
 
 const router = Router();
+export const clubRouter = Router();
 
 const joinCodeRateLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -494,9 +495,9 @@ router.get('/posts/:id', requireAuth, getPostById);
  *                   isAdmin: false
  *                   createdAt: "2026-10-10T00:00:00.000Z"
  */
-router.post('/clubs', requireAuth, createClub);
-router.get('/clubs', requireAuth, getClubs);
-router.post('/clubs/join-by-code', requireAuth, joinCodeRateLimiter, joinClubByCode);
+clubRouter.post('/', requireAuth, createClub);
+clubRouter.get('/', requireAuth, getClubs);
+clubRouter.post('/join-by-code', requireAuth, joinCodeRateLimiter, joinClubByCode);
 
 /**
  * @openapi
@@ -520,7 +521,7 @@ router.post('/clubs/join-by-code', requireAuth, joinCodeRateLimiter, joinClubByC
  *             schema:
  *               $ref: '#/components/schemas/Club'
  */
-router.get('/clubs/:id', requireAuth, getClubById);
+clubRouter.get('/:id', requireAuth, getClubById);
 
 /**
  * @openapi
@@ -549,7 +550,7 @@ router.get('/clubs/:id', requireAuth, getClubById);
  *       200:
  *         description: Successfully updated description
  */
-router.patch('/clubs/:id/description', requireAuth, updateClubDescription);
+clubRouter.patch('/:id/description', requireAuth, updateClubDescription);
 
 /**
  * @openapi
@@ -585,7 +586,7 @@ router.patch('/clubs/:id/description', requireAuth, updateClubDescription);
  *       404:
  *         description: User is not a member of this club
  */
-router.patch('/clubs/:id/notification-preference', requireAuth, updateClubNotificationPreference);
+clubRouter.patch('/:id/notification-preference', requireAuth, updateClubNotificationPreference);
 
 /**
  * @openapi
@@ -620,7 +621,7 @@ router.patch('/clubs/:id/notification-preference', requireAuth, updateClubNotifi
  *       403:
  *         description: Forbidden - admin or creator only
  */
-router.patch('/clubs/:id/cover-image', requireAuth, updateClubCoverImage);
+clubRouter.patch('/:id/cover-image', requireAuth, updateClubCoverImage);
 
 /**
  * @openapi
@@ -660,7 +661,7 @@ router.patch('/clubs/:id/cover-image', requireAuth, updateClubCoverImage);
  *       404:
  *         description: Club not found
  */
-router.patch('/clubs/:id/settings', requireAuth, updateClubSettings);
+clubRouter.patch('/:id/settings', requireAuth, updateClubSettings);
 
 /**
  * @openapi
@@ -700,7 +701,7 @@ router.patch('/clubs/:id/settings', requireAuth, updateClubSettings);
  *       404:
  *         description: Club not found
  */
-router.get('/clubs/:id/leaderboard', requireAuth, getClubLeaderboard);
+clubRouter.get('/:id/leaderboard', requireAuth, getClubLeaderboard);
 
 /**
  * @openapi
@@ -730,7 +731,7 @@ router.get('/clubs/:id/leaderboard', requireAuth, getClubLeaderboard);
  *       200:
  *         description: List of club announcements
  */
-router.get('/clubs/:id/announcements', requireAuth, getClubAnnouncements);
+clubRouter.get('/:id/announcements', requireAuth, getClubAnnouncements);
 
 /**
  * @openapi
@@ -771,7 +772,7 @@ router.get('/clubs/:id/announcements', requireAuth, getClubAnnouncements);
  *       403:
  *         description: Forbidden - admin or creator only
  */
-router.post('/clubs/:id/announcements', requireAuth, createClubAnnouncement);
+clubRouter.post('/:id/announcements', requireAuth, createClubAnnouncement);
 
 /**
  * @openapi
@@ -814,7 +815,7 @@ router.post('/clubs/:id/announcements', requireAuth, createClubAnnouncement);
  *       404:
  *         description: Club not found
  */
-router.post('/clubs/:id/report', requireAuth, reportClub);
+clubRouter.post('/:id/report', requireAuth, reportClub);
 
 
 
@@ -836,7 +837,7 @@ router.post('/clubs/:id/report', requireAuth, reportClub);
  *       200:
  *         description: Paginated members list
  */
-router.get('/clubs/:id/members', requireAuth, getClubMembers);
+clubRouter.get('/:id/members', requireAuth, getClubMembers);
 
 /**
  * @openapi
@@ -856,7 +857,7 @@ router.get('/clubs/:id/members', requireAuth, getClubMembers);
  *       200:
  *         description: Paginated posts list
  */
-router.get('/clubs/:id/posts', requireAuth, getClubPosts);
+clubRouter.get('/:id/posts', requireAuth, getClubPosts);
 
 /**
  * @openapi
@@ -890,8 +891,8 @@ router.get('/clubs/:id/posts', requireAuth, getClubPosts);
  *       200:
  *         description: List of events
  */
-router.post('/clubs/:id/events', requireAuth, createClubEvent);
-router.get('/clubs/:id/events', requireAuth, getClubEvents);
+clubRouter.post('/:id/events', requireAuth, createClubEvent);
+clubRouter.get('/:id/events', requireAuth, getClubEvents);
 
 /**
  * @openapi
@@ -940,7 +941,7 @@ router.get('/clubs/:id/events', requireAuth, getClubEvents);
  *       404:
  *         description: Club not found
  */
-router.get('/clubs/:id/challenges', requireAuth, getClubChallenges);
+clubRouter.get('/:id/challenges', requireAuth, getClubChallenges);
 
 /**
  * @openapi
@@ -1052,7 +1053,7 @@ router.get('/clubs/:id/challenges', requireAuth, getClubChallenges);
  *       404:
  *         description: Club not found
  */
-router.post('/clubs/:id/challenges', requireAuth, createChallenge);
+clubRouter.post('/:id/challenges', requireAuth, createChallenge);
 
 /**
  * @openapi
@@ -1147,11 +1148,11 @@ router.get('/posts/:id/poll/results', requireAuth, getCommunityPollResult);
  *       200:
  *         description: Join request submitted or accepted
  */
-router.post('/clubs/:id/join', requireAuth, optionalJoinCodeRateLimiter, requestJoinClub);
-router.put('/clubs/:id/join-code', requireAuth, updateClubJoinCode);
-router.delete('/clubs/:id/join-code', requireAuth, deleteClubJoinCode);
-router.post('/clubs/:id/leave', requireAuth, leaveClub);
-router.delete('/clubs/:id/join', requireAuth, leaveClub);
+clubRouter.post('/:id/join', requireAuth, optionalJoinCodeRateLimiter, requestJoinClub);
+clubRouter.put('/:id/join-code', requireAuth, updateClubJoinCode);
+clubRouter.delete('/:id/join-code', requireAuth, deleteClubJoinCode);
+clubRouter.post('/:id/leave', requireAuth, leaveClub);
+clubRouter.delete('/:id/join', requireAuth, leaveClub);
 
 /**
  * @openapi
@@ -1199,8 +1200,8 @@ router.delete('/clubs/:id/join', requireAuth, leaveClub);
  *       404:
  *         description: "No active or pending join request exists for this user in this club"
  */
-router.post('/clubs/:clubId/cancel-request', requireAuth, cancelJoinRequest);
-router.post('/clubs/:id/cancel-request', requireAuth, cancelJoinRequest);
+clubRouter.post('/:clubId/cancel-request', requireAuth, cancelJoinRequest);
+clubRouter.post('/:id/cancel-request', requireAuth, cancelJoinRequest);
 
 /**
  * @openapi
@@ -1220,7 +1221,7 @@ router.post('/clubs/:id/cancel-request', requireAuth, cancelJoinRequest);
  *       200:
  *         description: List of pending join requests including user profile, region, and country
  */
-router.get('/clubs/:id/requests', requireAuth, getClubJoinRequests);
+clubRouter.get('/:id/requests', requireAuth, getClubJoinRequests);
 
 /**
  * @openapi
@@ -1256,10 +1257,10 @@ router.get('/clubs/:id/requests', requireAuth, getClubJoinRequests);
  *       200:
  *         description: Requests resolved successfully
  */
-router.post('/clubs/:id/requests/bulk', requireAuth, resolveBulkJoinRequests);
-router.post('/clubs/:id/requests/resolve', requireAuth, resolveBulkJoinRequests);
-router.post('/clubs/:id/requests/bulk-reject', requireAuth, resolveBulkJoinRequests);
-router.post('/clubs/:id/requests/bulk-approve', requireAuth, resolveBulkJoinRequests);
+clubRouter.post('/:id/requests/bulk', requireAuth, resolveBulkJoinRequests);
+clubRouter.post('/:id/requests/resolve', requireAuth, resolveBulkJoinRequests);
+clubRouter.post('/:id/requests/bulk-reject', requireAuth, resolveBulkJoinRequests);
+clubRouter.post('/:id/requests/bulk-approve', requireAuth, resolveBulkJoinRequests);
 
 
 /**
@@ -1295,6 +1296,8 @@ router.post('/clubs/:id/requests/bulk-approve', requireAuth, resolveBulkJoinRequ
  *       200:
  *         description: Request resolved
  */
-router.post('/clubs/:id/requests/:userId/resolve', requireAuth, resolveJoinRequest);
+clubRouter.post('/:id/requests/:userId/resolve', requireAuth, resolveJoinRequest);
+
+router.use('/clubs', clubRouter);
 
 export default router;

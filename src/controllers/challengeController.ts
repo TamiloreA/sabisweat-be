@@ -81,7 +81,11 @@ export const getChallengeById = async (req: Request, res: Response, next: NextFu
       return;
     }
     res.status(200).json({ success: true, data: challenge });
-  } catch (error) {
+  } catch (error: any) {
+    if (error?.status) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
     next(error);
   }
 };
