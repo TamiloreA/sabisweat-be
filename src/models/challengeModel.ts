@@ -37,6 +37,7 @@ export interface CreateChallengeInput {
   hasPrizeDraw?: boolean;
   prizeAmount?: number;
   prizeCurrency?: string;
+  winnerCount?: number;
   startAt: string;
   endAt: string;
   whoCanJoin?: string;
@@ -73,7 +74,9 @@ export interface ChallengeRow {
   has_prize_draw?: boolean;
   prize_amount?: number | null;
   prize_currency?: string | null;
+  winner_count?: number | null;
   winner_user_id?: string | null;
+  winner_user_ids?: string[] | null;
   winner_selected_at?: string | null;
   winner_announced_at?: string | null;
   start_at: string;
@@ -152,7 +155,9 @@ export interface QualifiedParticipantsResponse {
   status: 'active' | 'upcoming' | 'verifying' | 'completed';
   announcementAt?: string;
   serverTime: string;
+  winnerCount?: number;
   winner?: WinnerInfo | null;
+  winners?: WinnerInfo[];
   totalQualified: number;
   page: number;
   size: number;
@@ -182,7 +187,9 @@ export interface ChallengeResponse {
   status?: 'active' | 'upcoming' | 'verifying' | 'completed';
   announcementAt?: string;
   serverTime?: string;
+  winnerCount?: number;
   winner?: WinnerInfo | null;
+  winners?: WinnerInfo[];
   subscribedAnnouncement?: boolean;
   sponsorText?: string;
   cityTag?: string;

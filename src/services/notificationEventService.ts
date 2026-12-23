@@ -17,6 +17,8 @@ import {
   getLeaderboard,
   normalizeGoalType,
   resolveChallengeTimezone,
+  resolveChallengeWinnerIds,
+  resolveWinnerCount,
 } from './challengeService';
 import { resolveUserAvatarUrl, resolveStreakNotificationImageUrl } from '../utils/avatarResolver';
 import {
@@ -1593,7 +1595,7 @@ export interface WinnerSelectionOptions {
 export async function handleChallengeWinnerSelectionEvent(
   challengeId: string,
   options: WinnerSelectionOptions = {}
-): Promise<{ winnerId: string | null; notifiedSubscribersCount: number }> {
+): Promise<{ winnerId: string | null; winnerIds?: string[]; notifiedSubscribersCount: number }> {
   // 1. Fetch challenge
   const { data: challenge, error: cErr } = await supabase
     .from(TABLE_CHALLENGES)
@@ -1603,7 +1605,15 @@ export async function handleChallengeWinnerSelectionEvent(
 
   if (cErr || !challenge) return { winnerId: null, notifiedSubscribersCount: 0 };
   if (!challenge.has_prize_draw || !challenge.is_official) return { winnerId: null, notifiedSubscribersCount: 0 };
-  if (challenge.winner_user_id) return { winnerId: challenge.winner_user_id, notifiedSubscribersCount: 0 };
+
+  const existingWinnerIds = resolveChallengeWinnerIds(challenge);
+  if (existingWinnerIds.length > 0) {
+    return {
+      winnerId: existingWinnerIds[0],
+      winnerIds: existingWinnerIds,
+      notifiedSubscribersCount: 0,
+    };
+  }
 
   const now = options.now ?? new Date();
   const end = new Date(challenge.end_at);
@@ -1708,8 +1718,10 @@ export async function handleChallengeWinnerSelectionEvent(
     return { winnerId: null, notifiedSubscribersCount: 0 };
   }
 
-  // 4. Select winner
-  let winnerId: string;
+  // 4. Select up to winnerCount distinct winner(s)
+  const targetWinnerCount = Math.min(qualified.length, resolveWinnerCount(challenge));
+  let winnerIds: string[] = [];
+
   if (goalType === 'most_steps') {
     // Sort descending by steps, tie-breaker: earlier joinedAt
     qualified.sort((a, b) => {
@@ -1719,19 +1731,32 @@ export async function handleChallengeWinnerSelectionEvent(
       if (aTime !== bTime) return aTime - bTime;
       return a.userId.localeCompare(b.userId);
     });
-    winnerId = qualified[0].userId;
+    winnerIds = qualified.slice(0, targetWinnerCount).map((q) => q.userId);
   } else {
-    // Cryptographically random draw among 100% qualified participants
-    const randomIndex = randomInt(qualified.length);
-    winnerId = qualified[randomIndex].userId;
+    // Cryptographically random draw without replacement among 100% qualified participants
+    const pool = [...qualified];
+    for (let i = 0; i < targetWinnerCount && pool.length > 0; i++) {
+      const randomIndex = randomInt(pool.length);
+      const [picked] = pool.splice(randomIndex, 1);
+      if (picked) {
+        winnerIds.push(picked.userId);
+      }
+    }
   }
 
-  // 5. Atomically lock winner in database
+  if (winnerIds.length === 0) {
+    return { winnerId: null, notifiedSubscribersCount: 0 };
+  }
+
+  const primaryWinnerId = winnerIds[0];
+
+  // 5. Atomically lock winner(s) in database
   const nowIso = new Date().toISOString();
-  const { data: updated, error: updateErr } = await supabase
+  let lockRes = await supabase
     .from(TABLE_CHALLENGES)
     .update({
-      winner_user_id: winnerId,
+      winner_user_id: primaryWinnerId,
+      winner_user_ids: winnerIds,
       winner_selected_at: nowIso,
       winner_announced_at: nowIso,
     })
@@ -1740,37 +1765,59 @@ export async function handleChallengeWinnerSelectionEvent(
     .select('id, winner_user_id')
     .maybeSingle();
 
-  if (updateErr || !updated) {
+  // Graceful schema fallback if migration 049 has not yet been applied
+  if (lockRes.error && lockRes.error.message?.includes('winner_user_ids')) {
+    lockRes = await supabase
+      .from(TABLE_CHALLENGES)
+      .update({
+        winner_user_id: primaryWinnerId,
+        winner_selected_at: nowIso,
+        winner_announced_at: nowIso,
+      })
+      .eq('id', challengeId)
+      .is('winner_user_id', null)
+      .select('id, winner_user_id')
+      .maybeSingle();
+  }
+
+  if (lockRes.error || !lockRes.data) {
     // Already picked by concurrent worker
-    return { winnerId: challenge.winner_user_id || winnerId, notifiedSubscribersCount: 0 };
+    const concurrentIds = resolveChallengeWinnerIds(challenge);
+    return {
+      winnerId: concurrentIds[0] || primaryWinnerId,
+      winnerIds: concurrentIds.length > 0 ? concurrentIds : winnerIds,
+      notifiedSubscribersCount: 0,
+    };
   }
 
   const challengeImage = resolveChallengeNotificationImage(challenge);
 
-  // 6. Push notification to the winner
+  // 6. Push notification to every winner
   const winnerPayload = notificationTemplates.challengeWinnerAnnouncement(
     challengeId,
     challenge.title,
     challengeImage
   );
-  await dispatchNotification({
-    userId: winnerId,
-    type: winnerPayload.category,
-    title: winnerPayload.title,
-    body: winnerPayload.body,
-    imageUrl: winnerPayload.imageUrl,
-    data: winnerPayload.data,
-    idempotencyKey: `challenge_winner:${challengeId}:${winnerId}`,
-  });
+  for (const wId of winnerIds) {
+    await dispatchNotification({
+      userId: wId,
+      type: winnerPayload.category,
+      title: winnerPayload.title,
+      body: winnerPayload.body,
+      imageUrl: winnerPayload.imageUrl,
+      data: winnerPayload.data,
+      idempotencyKey: `challenge_winner:${challengeId}:${wId}`,
+    });
+  }
 
-  // 7. Push notification to subscribers
+  // 7. Push notification to non-winning subscribers
+  const winnerIdSet = new Set(winnerIds);
   const { data: subscribers } = await supabase
     .from(TABLE_PARTICIPANTS)
     .select('user_id')
     .eq('challenge_id', challengeId)
     .eq('notify_announcement', true)
-    .is('left_at', null)
-    .neq('user_id', winnerId);
+    .is('left_at', null);
 
   let notifiedCount = 0;
   const subscriberPayload = notificationTemplates.challengeSubscribersAnnouncement(
@@ -1780,6 +1827,7 @@ export async function handleChallengeWinnerSelectionEvent(
   );
 
   for (const sub of subscribers ?? []) {
+    if (winnerIdSet.has(sub.user_id)) continue;
     await dispatchNotification({
       userId: sub.user_id,
       type: subscriberPayload.category,
@@ -1792,7 +1840,7 @@ export async function handleChallengeWinnerSelectionEvent(
     notifiedCount++;
   }
 
-  return { winnerId, notifiedSubscribersCount: notifiedCount };
+  return { winnerId: primaryWinnerId, winnerIds, notifiedSubscribersCount: notifiedCount };
 }
 
 /**

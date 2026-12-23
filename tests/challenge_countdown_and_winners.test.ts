@@ -784,4 +784,219 @@ describe('Challenge Countdown Lifecycle & Winner Announcement', () => {
       }
     });
   });
+
+  describe('5. Multi-Winner Prize Draw (2 Winners) & Top Pinning', () => {
+    it('selects 2 distinct random winners when winner_count is 2 and notifies both winners without duplicate notifications', async () => {
+      const challenge = {
+        id: 'ch-feel-it-2w',
+        title: 'Feel It Step Challenge',
+        subtitle: 'Reach 100,000 steps',
+        goal_type: 'steps',
+        goal_value: 100000,
+        winner_count: 2,
+        start_at: '2026-12-23T00:00:00.000Z',
+        end_at: '2027-01-03T23:59:00.000Z',
+        is_official: true,
+        has_prize_draw: true,
+        winner_user_id: null,
+        winner_user_ids: [],
+      };
+
+      const dispatchSpy = jest
+        .spyOn(notificationDispatcher, 'dispatchNotification')
+        .mockResolvedValue({} as any);
+
+      let updatePayload: any = null;
+      const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+        if (table === 'challenges') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: async () => ({ data: challenge, error: null }),
+              }),
+            }),
+            update: (payload: any) => {
+              updatePayload = payload;
+              return {
+                eq: () => ({
+                  is: () => ({
+                    select: () => ({
+                      maybeSingle: async () => ({
+                        data: { id: 'ch-feel-it-2w', winner_user_id: payload.winner_user_id },
+                        error: null,
+                      }),
+                    }),
+                  }),
+                }),
+              };
+            },
+          } as any;
+        }
+        if (table === 'challenge_participants') {
+          return {
+            select: () => ({
+              eq: () => ({
+                is: async () => ({
+                  data: [
+                    { user_id: 'u-1', joined_at: '2026-12-23T08:00:00.000Z' },
+                    { user_id: 'u-2', joined_at: '2026-12-23T09:00:00.000Z' },
+                    { user_id: 'u-3', joined_at: '2026-12-23T10:00:00.000Z' },
+                  ],
+                  error: null,
+                }),
+                eq: () => ({
+                  is: async () => ({
+                    data: [{ user_id: 'u-1' }, { user_id: 'u-2' }, { user_id: 'u-3' }],
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'daily_steps') {
+          return {
+            select: () => ({
+              in: () => ({
+                gte: () => ({
+                  lte: async () => ({
+                    data: [
+                      { user_id: 'u-1', date: '2026-12-25', steps: 110000 },
+                      { user_id: 'u-2', date: '2026-12-26', steps: 120000 },
+                      { user_id: 'u-3', date: '2026-12-27', steps: 130000 },
+                    ],
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        throw new Error(`Unexpected table ${table}`);
+      });
+
+      try {
+        const res = await handleChallengeWinnerSelectionEvent('ch-feel-it-2w', {
+          now: new Date('2027-01-05T00:05:00.000Z'),
+        });
+
+        expect(res.winnerIds).toBeDefined();
+        expect(res.winnerIds).toHaveLength(2);
+        expect(new Set(res.winnerIds).size).toBe(2);
+        expect(res.winnerId).toBe(res.winnerIds![0]);
+        expect(updatePayload.winner_user_id).toBe(res.winnerIds![0]);
+        expect(updatePayload.winner_user_ids).toEqual(res.winnerIds);
+
+        // 2 winner notifications + 1 non-winner subscriber notification = 3 dispatches
+        expect(dispatchSpy).toHaveBeenCalledTimes(3);
+        const winnerDispatches = dispatchSpy.mock.calls.filter(
+          (c) => c[0].data?.type === 'challenge_winner'
+        );
+        const subscriberDispatches = dispatchSpy.mock.calls.filter(
+          (c) => c[0].data?.type === 'challenge_winners_announced'
+        );
+        expect(winnerDispatches).toHaveLength(2);
+        expect(subscriberDispatches).toHaveLength(1);
+        expect(res.notifiedSubscribersCount).toBe(1);
+      } finally {
+        fromSpy.mockRestore();
+        dispatchSpy.mockRestore();
+      }
+    });
+
+    it('pins multiple winners at the top of getQualifiedParticipants even when non-winners have more steps', async () => {
+      const challenge = {
+        id: 'c-pinned-winners',
+        start_at: '2026-11-01T00:00:00.000Z',
+        end_at: '2026-11-10T23:59:59.000Z',
+        goal_type: 'steps_goal',
+        goal_value: 100000,
+        winner_count: 2,
+        winner_user_id: 'u-win-a',
+        winner_user_ids: ['u-win-a', 'u-win-b'],
+        winner_announced_at: '2026-11-11T23:59:59.000Z',
+      };
+
+      const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+        if (table === 'challenges') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: async () => ({ data: challenge, error: null }),
+                maybeSingle: async () => ({ data: challenge, error: null }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'challenge_participants') {
+          return {
+            select: () => ({
+              eq: () => ({
+                is: async () => ({
+                  data: [
+                    { user_id: 'u-top-steps', joined_at: '2026-11-01T08:00:00.000Z' },
+                    { user_id: 'u-win-a', joined_at: '2026-11-01T09:00:00.000Z' },
+                    { user_id: 'u-win-b', joined_at: '2026-11-01T10:00:00.000Z' },
+                  ],
+                  error: null,
+                }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'daily_steps') {
+          return {
+            select: () => ({
+              eq: (col: string, userId: string) => ({
+                gte: () => ({
+                  lte: () => ({
+                    order: async () => {
+                      const stepsMap: Record<string, number> = {
+                        'u-top-steps': 300000,
+                        'u-win-a': 102000,
+                        'u-win-b': 105000,
+                      };
+                      return {
+                        data: [{ date: '2026-11-05', steps: stepsMap[userId] || 0, distance_km: '10' }],
+                        error: null,
+                      };
+                    },
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'profiles') {
+          return {
+            select: () => ({
+              in: async () => ({
+                data: [
+                  { id: 'u-top-steps', first_name: 'Top', last_name: 'Runner', username: 'toprunner', photo_url: null, avatar_id: null },
+                  { id: 'u-win-a', first_name: 'Winner', last_name: 'One', username: 'win1', photo_url: null, avatar_id: null },
+                  { id: 'u-win-b', first_name: 'Winner', last_name: 'Two', username: 'win2', photo_url: null, avatar_id: null },
+                ],
+                error: null,
+              }),
+            }),
+          } as any;
+        }
+        return {} as any;
+      });
+
+      try {
+        const result = await getQualifiedParticipants('c-pinned-winners', 1, 20);
+        expect(result.winnerCount).toBe(2);
+        expect(result.winners?.map((w) => w.id)).toEqual(['u-win-a', 'u-win-b']);
+        // Both winners pinned ahead of u-top-steps despite having fewer steps
+        expect(result.data.map((d) => ({ id: d.id, isWinner: d.isWinner }))).toEqual([
+          { id: 'u-win-b', isWinner: true },
+          { id: 'u-win-a', isWinner: true },
+          { id: 'u-top-steps', isWinner: false },
+        ]);
+      } finally {
+        fromSpy.mockRestore();
+      }
+    });
+  });
 });

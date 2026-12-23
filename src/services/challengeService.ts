@@ -426,6 +426,67 @@ export async function computeProgress(
   };
 }
 
+export function resolveWinnerCount(
+  challenge: Pick<ChallengeRow, 'winner_count'>
+): number {
+  const n = Number(challenge?.winner_count);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+}
+
+export function resolveChallengeWinnerIds(
+  challenge: Pick<ChallengeRow, 'winner_user_id' | 'winner_user_ids'>
+): string[] {
+  const ids: string[] = [];
+  if (Array.isArray(challenge?.winner_user_ids)) {
+    for (const raw of challenge.winner_user_ids) {
+      if (typeof raw === 'string' && raw.trim() && !ids.includes(raw.trim())) {
+        ids.push(raw.trim());
+      }
+    }
+  }
+  if (typeof challenge?.winner_user_id === 'string' && challenge.winner_user_id.trim()) {
+    const primary = challenge.winner_user_id.trim();
+    if (!ids.includes(primary)) {
+      ids.unshift(primary);
+    }
+  }
+  return ids;
+}
+
+function buildWinnerInfoList(
+  winnerIds: string[],
+  profilesMap: Map<string, ProfileRow> | undefined,
+  announcedAt: string
+): WinnerInfo[] {
+  return winnerIds.map((uid) => {
+    const profile = profilesMap?.get(uid);
+    const userObj = profile ? mapProfileToUser(profile, uid) : { id: uid };
+    return {
+      id: uid,
+      user: {
+        id: uid,
+        username: userObj.username,
+        displayName: userObj.displayName,
+        photoUrl: userObj.photoUrl,
+        avatarId: userObj.avatarId,
+      },
+      username: userObj.username,
+      displayName: userObj.displayName,
+      photoUrl: userObj.photoUrl,
+      avatarId: userObj.avatarId,
+      announcedAt,
+    };
+  });
+}
+
+async function fetchWinnerProfilesMapForRows(
+  rows: ChallengeRow[]
+): Promise<Map<string, ProfileRow>> {
+  const ids = rows.flatMap((r) => resolveChallengeWinnerIds(r));
+  if (ids.length === 0) return new Map();
+  return fetchProfilesMap(ids);
+}
+
 /**
  * Map a DB row + user context into the API response shape.
  */
@@ -436,7 +497,7 @@ function mapChallengeRow(
   progress?: ComputeProgressResult | ChallengeProgress,
   clubInfo?: ClubHostInfo,
   coHostClubInfo?: ClubHostInfo,
-  winnerProfile?: ProfileRow | null
+  winnerProfilesMap?: Map<string, ProfileRow>
 ): ChallengeResponse {
   const joined = participantInfo?.joined ?? false;
 
@@ -505,25 +566,14 @@ function mapChallengeRow(
     status = 'completed';
   }
 
-  let winner: WinnerInfo | null = null;
-  if (status === 'completed' && row.winner_user_id) {
-    const userObj = winnerProfile ? mapProfileToUser(winnerProfile, row.winner_user_id) : { id: row.winner_user_id };
-    winner = {
-      id: row.winner_user_id,
-      user: {
-        id: row.winner_user_id,
-        username: userObj.username,
-        displayName: userObj.displayName,
-        photoUrl: userObj.photoUrl,
-        avatarId: userObj.avatarId,
-      },
-      username: userObj.username,
-      displayName: userObj.displayName,
-      photoUrl: userObj.photoUrl,
-      avatarId: userObj.avatarId,
-      announcedAt: row.winner_announced_at || row.winner_selected_at || announcementTime.toISOString(),
-    };
-  }
+  const winnerIds = status === 'completed' ? resolveChallengeWinnerIds(row) : [];
+  const winnerAnnouncedAt =
+    row.winner_announced_at || row.winner_selected_at || announcementTime.toISOString();
+  const winners: WinnerInfo[] =
+    winnerIds.length > 0
+      ? buildWinnerInfoList(winnerIds, winnerProfilesMap, winnerAnnouncedAt)
+      : [];
+  const winner: WinnerInfo | null = winners[0] ?? null;
 
   const isEligiblePrizeChallenge = Boolean(row.is_official && row.has_prize_draw);
   const creatorType: ChallengeCreatorType = row.creator_type === 'sabi_sweat' ? 'sabi_sweat' : 'club';
@@ -548,10 +598,12 @@ function mapChallengeRow(
     hasPrizeDraw: Boolean(row.has_prize_draw),
     prizeAmount: row.prize_amount != null ? Number(row.prize_amount) : undefined,
     prizeCurrency: row.prize_currency || 'NGN',
+    winnerCount: resolveWinnerCount(row),
     status,
     announcementAt: isEligiblePrizeChallenge ? announcementTime.toISOString() : undefined,
     serverTime: now.toISOString(),
     winner,
+    winners,
     subscribedAnnouncement: isEligiblePrizeChallenge ? Boolean(participantInfo?.notifyAnnouncement) : undefined,
     sponsorText: row.sponsor_text ?? undefined,
     cityTag: row.city_tag ?? undefined,
@@ -645,12 +697,15 @@ export async function getActiveChallenges(
   const countPromises = pageChallenges.map((c) => getParticipantsCount(c.id));
   const counts = await Promise.all(countPromises);
 
-  // 4. Compute progress for each page challenge
+  // 4. Compute progress for each page challenge & resolve any completed winner profiles
   const progressPromises = pageChallenges.map((c) => {
     const part = partMap.get(c.id);
     return computeProgress(userId, c as ChallengeRow, part?.joined_at);
   });
-  const progressResults = await Promise.all(progressPromises);
+  const [progressResults, winnerProfilesMap] = await Promise.all([
+    Promise.all(progressPromises),
+    fetchWinnerProfilesMapForRows(pageChallenges as ChallengeRow[]),
+  ]);
 
   // 5. Map to response
   const data = pageChallenges.map((c, i) => {
@@ -666,7 +721,8 @@ export async function getActiveChallenges(
       },
       progressResults[i],
       clubsMap.get(c.host_club_id),
-      c.co_host_club_id ? clubsMap.get(c.co_host_club_id) : undefined
+      c.co_host_club_id ? clubsMap.get(c.co_host_club_id) : undefined,
+      winnerProfilesMap
     );
   });
 
@@ -861,12 +917,15 @@ export async function getPastChallenges(
   const countPromises = pageChallenges.map((c) => getParticipantsCount(c.id));
   const counts = await Promise.all(countPromises);
 
-  // 5. Compute user progress for each challenge
+  // 5. Compute user progress for each challenge & resolve any completed winner profiles
   const progressPromises = pageChallenges.map((c) => {
     const part = partMap.get(c.id);
     return computeProgress(userId, c as ChallengeRow, part?.joined_at);
   });
-  const progressResults = await Promise.all(progressPromises);
+  const [progressResults, winnerProfilesMap] = await Promise.all([
+    Promise.all(progressPromises),
+    fetchWinnerProfilesMapForRows(pageChallenges as ChallengeRow[]),
+  ]);
 
   const data = pageChallenges.map((c, i) => {
     const part = partMap.get(c.id);
@@ -881,7 +940,8 @@ export async function getPastChallenges(
       },
       progressResults[i],
       clubsMap.get(c.host_club_id),
-      c.co_host_club_id ? clubsMap.get(c.co_host_club_id) : undefined
+      c.co_host_club_id ? clubsMap.get(c.co_host_club_id) : undefined,
+      winnerProfilesMap
     );
   });
 
@@ -991,7 +1051,7 @@ export async function getChallengesByClubId(
   const countPromises = challenges.map((c) => getParticipantsCount(c.id));
   const counts = await Promise.all(countPromises);
 
-  // 5. Compute user progress if joined
+  // 5. Compute user progress if joined & resolve any winner profiles
   const progressPromises = challenges.map((c) => {
     const part = partMap.get(c.id);
     if (userId && part) {
@@ -999,7 +1059,10 @@ export async function getChallengesByClubId(
     }
     return Promise.resolve(undefined);
   });
-  const progressResults = await Promise.all(progressPromises);
+  const [progressResults, winnerProfilesMap] = await Promise.all([
+    Promise.all(progressPromises),
+    fetchWinnerProfilesMapForRows(challenges as ChallengeRow[]),
+  ]);
 
   // 6. Map to response
   return challenges.map((c, i) => {
@@ -1013,7 +1076,9 @@ export async function getChallengesByClubId(
         claimedAt: part?.claimed_at ?? null,
       },
       progressResults[i],
-      resolvedClub ?? undefined
+      resolvedClub ?? undefined,
+      undefined,
+      winnerProfilesMap
     );
   });
 }
@@ -1084,12 +1149,10 @@ export async function getChallengeById(
     progress = await computeProgress(userId, challenge as ChallengeRow, participant.joined_at);
   }
 
-  // 5. Resolve winner profile if winner exists
-  let winnerProfile: ProfileRow | undefined;
-  if (challenge.winner_user_id) {
-    const profilesMap = await fetchProfilesMap([challenge.winner_user_id]);
-    winnerProfile = profilesMap.get(challenge.winner_user_id);
-  }
+  // 5. Resolve winner profiles if any winners exist
+  const winnerIds = resolveChallengeWinnerIds(challenge as ChallengeRow);
+  const winnerProfilesMap =
+    winnerIds.length > 0 ? await fetchProfilesMap(winnerIds) : undefined;
 
   return mapChallengeRow(
     challenge as ChallengeRow,
@@ -1103,7 +1166,7 @@ export async function getChallengeById(
     progress,
     clubInfo,
     coHostClubInfo,
-    winnerProfile
+    winnerProfilesMap
   );
 }
 
@@ -1725,6 +1788,10 @@ export async function createChallenge(
     has_prize_draw: Boolean(input.hasPrizeDraw),
     prize_amount: input.prizeAmount ?? 0,
     prize_currency: input.prizeCurrency ?? 'NGN',
+    winner_count:
+      input.winnerCount !== undefined && input.winnerCount >= 1
+        ? Math.floor(input.winnerCount)
+        : 1,
     start_at: startAt.toISOString(),
     end_at: endAt.toISOString(),
     who_can_join: input.whoCanJoin ?? 'everyone',
@@ -1748,7 +1815,8 @@ export async function createChallenge(
       insertError.message?.includes('reward_id') ||
       insertError.message?.includes('creator_type') ||
       insertError.message?.includes('is_featured') ||
-      insertError.message?.includes('featured_at'))
+      insertError.message?.includes('featured_at') ||
+      insertError.message?.includes('winner_count'))
   ) {
     if (insertError.message?.includes('hero_image_base64')) {
       delete rowToInsert.hero_image_base64;
@@ -1762,6 +1830,9 @@ export async function createChallenge(
     if (insertError.message?.includes('is_featured') || insertError.message?.includes('featured_at')) {
       delete rowToInsert.is_featured;
       delete rowToInsert.featured_at;
+    }
+    if (insertError.message?.includes('winner_count')) {
+      delete rowToInsert.winner_count;
     }
     const retry = await supabase
       .from(CHALLENGES_TABLE)
@@ -1945,8 +2016,18 @@ export async function getQualifiedParticipants(
     }
   }
 
-  // Sort by steps descending for consistent ordering
-  qualified.sort((a, b) => b.progress.steps - a.progress.steps);
+  const isRevealed = status === 'completed';
+  const winnerIds = isRevealed ? resolveChallengeWinnerIds(challenge as ChallengeRow) : [];
+  const winnerIdSet = new Set(winnerIds);
+
+  // Pin winners at the very top of page 1 so random winners are always visible,
+  // then sort remaining qualified participants by steps descending
+  qualified.sort((a, b) => {
+    const aIsWinner = winnerIdSet.has(a.userId);
+    const bIsWinner = winnerIdSet.has(b.userId);
+    if (aIsWinner !== bIsWinner) return aIsWinner ? -1 : 1;
+    return b.progress.steps - a.progress.steps;
+  });
 
   const totalQualified = qualified.length;
   const startIdx = (currentPage - 1) * pageSize;
@@ -1954,30 +2035,19 @@ export async function getQualifiedParticipants(
 
   // 4. Resolve profiles
   const profileIds = pageItems.map((q) => q.userId);
-  if (challenge.winner_user_id) profileIds.push(challenge.winner_user_id);
+  for (const wId of winnerIds) {
+    if (!profileIds.includes(wId)) profileIds.push(wId);
+  }
   const profilesMap = await fetchProfilesMap(profileIds);
 
-  // 5. Build winner info
-  let winner: WinnerInfo | null = null;
-  if (status === 'completed' && challenge.winner_user_id) {
-    const wp = profilesMap.get(challenge.winner_user_id);
-    const userObj = mapProfileToUser(wp, challenge.winner_user_id);
-    winner = {
-      id: challenge.winner_user_id,
-      user: {
-        id: challenge.winner_user_id,
-        username: userObj.username,
-        displayName: userObj.displayName,
-        photoUrl: userObj.photoUrl,
-        avatarId: userObj.avatarId,
-      },
-      username: userObj.username,
-      displayName: userObj.displayName,
-      photoUrl: userObj.photoUrl,
-      avatarId: userObj.avatarId,
-      announcedAt: challenge.winner_announced_at || challenge.winner_selected_at || announcementTime.toISOString(),
-    };
-  }
+  // 5. Build winner info list
+  const winnerAnnouncedAt =
+    challenge.winner_announced_at || challenge.winner_selected_at || announcementTime.toISOString();
+  const winners: WinnerInfo[] =
+    isRevealed && winnerIds.length > 0
+      ? buildWinnerInfoList(winnerIds, profilesMap, winnerAnnouncedAt)
+      : [];
+  const winner: WinnerInfo | null = winners[0] ?? null;
 
   // 6. Build metric description
   let metricLabel = 'steps';
@@ -2008,7 +2078,7 @@ export async function getQualifiedParticipants(
       avatarId: userObj.avatarId,
       metric: metricLabel,
       qualifiedAt: q.joinedAt,
-      isWinner: q.userId === challenge.winner_user_id,
+      isWinner: winnerIdSet.has(q.userId),
     };
   });
 
@@ -2017,7 +2087,9 @@ export async function getQualifiedParticipants(
     status,
     announcementAt: announcementTime.toISOString(),
     serverTime: now.toISOString(),
+    winnerCount: resolveWinnerCount(challenge as ChallengeRow),
     winner,
+    winners,
     totalQualified,
     page: currentPage,
     size: pageSize,

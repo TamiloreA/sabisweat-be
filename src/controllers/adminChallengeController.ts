@@ -127,6 +127,7 @@ export const createAdminChallenge = async (req: Request, res: Response, next: Ne
       hasPrizeDraw,
       prizeAmount,
       prizeCurrency,
+      winnerCount,
       isFeatured,
     } = req.body ?? {};
 
@@ -402,6 +403,10 @@ export const createAdminChallenge = async (req: Request, res: Response, next: Ne
         hasPrizeDraw: parsedHasPrizeDraw,
         prizeAmount: parsedPrizeAmount,
         prizeCurrency: parsedPrizeCurrency,
+        winnerCount:
+          winnerCount !== undefined && Number.isFinite(Number(winnerCount)) && Number(winnerCount) >= 1
+            ? Math.floor(Number(winnerCount))
+            : undefined,
       },
       userId
     );
@@ -946,6 +951,15 @@ export const updateAdminChallenge = async (req: Request, res: Response, next: Ne
       updates.has_prize_draw = parsed;
     }
 
+    if (body.winnerCount !== undefined) {
+      const parsedCount = Number(body.winnerCount);
+      if (!Number.isFinite(parsedCount) || parsedCount < 1) {
+        res.status(400).json({ success: false, message: 'winnerCount must be a positive integer' });
+        return;
+      }
+      updates.winner_count = Math.floor(parsedCount);
+    }
+
     if (body.published !== undefined) {
       const parsed = parseOptionalBoolean(body.published);
       if (parsed === undefined) {
@@ -1199,13 +1213,25 @@ export const drawAdminChallengeWinner = async (req: Request, res: Response, next
     const id = await resolveChallengeIdOrThrow(req.params.id);
     const allowDuringVerification = Boolean(req.body?.allowDuringVerification);
 
-    const { data: challenge, error } = await supabase
+    let { data: challenge, error } = await supabase
       .from('challenges')
       .select(
-        'id, title, is_official, has_prize_draw, end_at, winner_user_id, winner_selected_at, winner_announced_at'
+        'id, title, is_official, has_prize_draw, end_at, winner_user_id, winner_user_ids, winner_selected_at, winner_announced_at'
       )
       .eq('id', id)
       .maybeSingle();
+
+    if (error && error.message?.includes('winner_user_ids')) {
+      const fallback = await supabase
+        .from('challenges')
+        .select(
+          'id, title, is_official, has_prize_draw, end_at, winner_user_id, winner_selected_at, winner_announced_at'
+        )
+        .eq('id', id)
+        .maybeSingle();
+      challenge = fallback.data as any;
+      error = fallback.error;
+    }
 
     if (error) {
       if (error.code === '22P02') {
@@ -1227,13 +1253,15 @@ export const drawAdminChallengeWinner = async (req: Request, res: Response, next
       return;
     }
 
-    if (challenge.winner_user_id) {
+    const existingWinnerIds = challengeService.resolveChallengeWinnerIds(challenge as any);
+    if (existingWinnerIds.length > 0) {
       res.status(200).json({
         success: true,
         alreadySelected: true,
         data: {
           challengeId: challenge.id,
-          winnerId: challenge.winner_user_id,
+          winnerId: existingWinnerIds[0],
+          winnerIds: existingWinnerIds,
           winnerSelectedAt: challenge.winner_selected_at ?? null,
           winnerAnnouncedAt: challenge.winner_announced_at ?? null,
           notifiedSubscribersCount: 0,
@@ -1274,6 +1302,7 @@ export const drawAdminChallengeWinner = async (req: Request, res: Response, next
       data: {
         challengeId: challenge.id,
         winnerId: result.winnerId,
+        winnerIds: result.winnerIds ?? (result.winnerId ? [result.winnerId] : []),
         notifiedSubscribersCount: result.notifiedSubscribersCount,
         ...(result.winnerId
           ? {}
