@@ -11,6 +11,7 @@ import { deactivateInvalidToken } from './deviceService';
 import {
   processStepCheckInJob,
   processChallengeEndingSoonJob,
+  processChallengeWinnerSelectionJob,
   processWeeklyReportReadyJob,
 } from './notificationEventService';
 
@@ -273,6 +274,7 @@ export async function runAllCronTasks(now: Date = new Date()): Promise<{
   receipts: { checked: number; ok: number; failed: number; deactivatedTokens: number };
   stepCheckIns: { evaluated: number; sent: number };
   challengeEndingSoon: { challengesChecked: number; sent: number };
+  challengeWinnerDraws: { challengesChecked: number; winnersSelected: number };
   weeklyReportReady: { evaluated: number; sent: number };
 }> {
   if (cronCycleInFlight) {
@@ -283,21 +285,37 @@ export async function runAllCronTasks(now: Date = new Date()): Promise<{
       receipts: { checked: 0, ok: 0, failed: 0, deactivatedTokens: 0 },
       stepCheckIns: { evaluated: 0, sent: 0 },
       challengeEndingSoon: { challengesChecked: 0, sent: 0 },
+      challengeWinnerDraws: { challengesChecked: 0, winnersSelected: 0 },
       weeklyReportReady: { evaluated: 0, sent: 0 },
     };
   }
 
   cronCycleInFlight = true;
   try {
-    const [schedules, receipts, stepCheckIns, challengeEndingSoon, weeklyReportReady] = await Promise.all([
+    const [
+      schedules,
+      receipts,
+      stepCheckIns,
+      challengeEndingSoon,
+      challengeWinnerDraws,
+      weeklyReportReady,
+    ] = await Promise.all([
       processScheduledNotifications(),
       processPendingReceipts(),
       processStepCheckInJob(now),
       processChallengeEndingSoonJob(now),
+      processChallengeWinnerSelectionJob(now),
       processWeeklyReportReadyJob(now),
     ]);
 
-    return { schedules, receipts, stepCheckIns, challengeEndingSoon, weeklyReportReady };
+    return {
+      schedules,
+      receipts,
+      stepCheckIns,
+      challengeEndingSoon,
+      challengeWinnerDraws,
+      weeklyReportReady,
+    };
   } finally {
     cronCycleInFlight = false;
   }

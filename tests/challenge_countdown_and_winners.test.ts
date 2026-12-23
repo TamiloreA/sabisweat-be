@@ -2,11 +2,30 @@
  * Unit Tests for 24-Hour Countdown Lifecycle, Prize Draw & Winner Selection
  */
 
-import { handleChallengeWinnerSelectionEvent } from '../src/services/notificationEventService';
+import http from 'http';
+import type { AddressInfo } from 'net';
+import app from '../src/app';
+import {
+  handleChallengeWinnerSelectionEvent,
+  processChallengeWinnerSelectionJob,
+} from '../src/services/notificationEventService';
 import * as notificationDispatcher from '../src/services/notificationDispatcher';
 import { subscribeAnnouncement, getQualifiedParticipants } from '../src/services/challengeService';
 import { notificationTemplates } from '../src/services/notificationTemplates';
 import { supabase } from '../src/config/database';
+
+function makeAuthToken(isAdmin = false): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: isAdmin ? 'admin-user-1' : 'regular-user-1',
+      email: isAdmin ? 'admin@sabisweat.com' : 'user@sabisweat.com',
+      app_metadata: isAdmin ? { is_admin: true, role: 'admin' } : {},
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    })
+  ).toString('base64url');
+  return `Bearer ${header}.${payload}.sig`;
+}
 
 describe('Challenge Countdown Lifecycle & Winner Announcement', () => {
   describe('1. 24-Hour Countdown Lifecycle Calculation & Notifications', () => {
@@ -64,7 +83,7 @@ describe('Challenge Countdown Lifecycle & Winner Announcement', () => {
 
       const originalNow = Date.now;
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      jest.setSystemTime(new Date('2027-01-04T01:00:00.000Z'));
+      jest.setSystemTime(new Date('2027-01-05T00:05:00.000Z'));
 
       const dispatchSpy = jest
         .spyOn(notificationDispatcher, 'dispatchNotification')
@@ -175,7 +194,7 @@ describe('Challenge Countdown Lifecycle & Winner Announcement', () => {
       };
 
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
-      jest.setSystemTime(new Date('2027-01-04T01:00:00.000Z'));
+      jest.setSystemTime(new Date('2027-01-05T00:05:00.000Z'));
 
       const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
         if (table === 'challenges') {
@@ -222,6 +241,294 @@ describe('Challenge Countdown Lifecycle & Winner Announcement', () => {
       } finally {
         fromSpy.mockRestore();
         jest.useRealTimers();
+      }
+    });
+
+    it('waits for the 24-hour verification window unless allowDuringVerification is true', async () => {
+      const challenge = {
+        id: 'ch-verifying',
+        title: 'Feel It Step Challenge',
+        goal_type: 'steps_goal',
+        goal_value: 100000,
+        start_at: '2026-12-23T00:00:00.000Z',
+        end_at: '2027-01-03T23:59:00.000Z',
+        is_official: true,
+        has_prize_draw: true,
+        winner_user_id: null,
+      };
+
+      const dispatchSpy = jest
+        .spyOn(notificationDispatcher, 'dispatchNotification')
+        .mockResolvedValue({} as any);
+
+      const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+        if (table === 'challenges') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: async () => ({ data: challenge, error: null }),
+              }),
+            }),
+            update: (payload: any) => ({
+              eq: () => ({
+                is: () => ({
+                  select: () => ({
+                    maybeSingle: async () => ({
+                      data: { id: 'ch-verifying', winner_user_id: payload.winner_user_id },
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'challenge_participants') {
+          return {
+            select: () => ({
+              eq: () => ({
+                is: async () => ({
+                  data: [{ user_id: 'u-qual', joined_at: '2026-12-23T08:00:00.000Z' }],
+                  error: null,
+                }),
+                eq: () => ({
+                  is: () => ({
+                    neq: async () => ({ data: [], error: null }),
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'daily_steps') {
+          return {
+            select: () => ({
+              in: () => ({
+                gte: () => ({
+                  lte: async () => ({
+                    data: [{ user_id: 'u-qual', date: '2026-12-26', steps: 110000 }],
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        throw new Error(`Unexpected table ${table}`);
+      });
+
+      const duringVerification = new Date('2027-01-04T06:00:00.000Z');
+      try {
+        const autoRes = await handleChallengeWinnerSelectionEvent('ch-verifying', {
+          now: duringVerification,
+        });
+        expect(autoRes).toEqual({ winnerId: null, notifiedSubscribersCount: 0 });
+        expect(dispatchSpy).not.toHaveBeenCalled();
+
+        const manualRes = await handleChallengeWinnerSelectionEvent('ch-verifying', {
+          now: duringVerification,
+          allowDuringVerification: true,
+        });
+        expect(manualRes.winnerId).toBe('u-qual');
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fromSpy.mockRestore();
+        dispatchSpy.mockRestore();
+      }
+    });
+
+    it('processChallengeWinnerSelectionJob automatically scans and draws due prize-draw challenges', async () => {
+      const dueChallenge = {
+        id: 'ch-due-auto',
+        title: 'Feel It Step Challenge',
+        goal_type: 'steps',
+        goal_value: 100000,
+        start_at: '2026-12-23T00:00:00.000Z',
+        end_at: '2027-01-03T23:59:00.000Z',
+        is_official: true,
+        has_prize_draw: true,
+        winner_user_id: null,
+      };
+
+      const dispatchSpy = jest
+        .spyOn(notificationDispatcher, 'dispatchNotification')
+        .mockResolvedValue({} as any);
+
+      let capturedCutoffIso = '';
+      const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+        if (table === 'challenges') {
+          return {
+            select: (cols: string) => {
+              if (cols === 'id') {
+                return {
+                  eq: () => ({
+                    eq: () => ({
+                      is: () => ({
+                        lte: async (_col: string, val: string) => {
+                          capturedCutoffIso = val;
+                          return { data: [{ id: 'ch-due-auto' }], error: null };
+                        },
+                      }),
+                    }),
+                  }),
+                };
+              }
+              return {
+                eq: () => ({
+                  single: async () => ({ data: dueChallenge, error: null }),
+                }),
+              };
+            },
+            update: (payload: any) => ({
+              eq: () => ({
+                is: () => ({
+                  select: () => ({
+                    maybeSingle: async () => ({
+                      data: { id: 'ch-due-auto', winner_user_id: payload.winner_user_id },
+                      error: null,
+                    }),
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'challenge_participants') {
+          return {
+            select: () => ({
+              eq: () => ({
+                is: async () => ({
+                  data: [{ user_id: 'u-winner-auto', joined_at: '2026-12-23T08:00:00.000Z' }],
+                  error: null,
+                }),
+                eq: () => ({
+                  is: () => ({
+                    neq: async () => ({ data: [], error: null }),
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'daily_steps') {
+          return {
+            select: () => ({
+              in: () => ({
+                gte: () => ({
+                  lte: async () => ({
+                    data: [{ user_id: 'u-winner-auto', date: '2026-12-29', steps: 102000 }],
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        throw new Error(`Unexpected table ${table}`);
+      });
+
+      try {
+        const now = new Date('2027-01-05T00:05:00.000Z');
+        const summary = await processChallengeWinnerSelectionJob(now);
+        expect(capturedCutoffIso).toBe('2027-01-04T00:05:00.000Z');
+        expect(summary).toEqual({ challengesChecked: 1, winnersSelected: 1 });
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fromSpy.mockRestore();
+        dispatchSpy.mockRestore();
+      }
+    });
+
+    it('POST /admin/challenges/:id/draw-winner enforces admin auth, verification guard, and idempotency', async () => {
+      const server = http.createServer(app);
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+      const verifyingEndAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      const verifyingChallenge = {
+        id: '11111111-1111-4111-8111-111111111111',
+        title: 'Feel It Step Challenge',
+        is_official: true,
+        has_prize_draw: true,
+        end_at: verifyingEndAt,
+        winner_user_id: null,
+      };
+      const alreadyWinnerChallenge = {
+        ...verifyingChallenge,
+        id: '22222222-2222-4222-8222-222222222222',
+        end_at: '2025-01-01T00:00:00.000Z',
+        winner_user_id: 'winner-existing',
+        winner_selected_at: '2025-01-02T00:00:00.000Z',
+        winner_announced_at: '2025-01-02T00:00:00.000Z',
+      };
+
+      const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+        if (table === 'challenges') {
+          let targetId = '';
+          const chain: any = {
+            select: () => chain,
+            eq: (col: string, val: string) => {
+              if (col === 'id') targetId = val;
+              return chain;
+            },
+            maybeSingle: async () => {
+              if (targetId === verifyingChallenge.id) {
+                return { data: verifyingChallenge, error: null };
+              }
+              if (targetId === alreadyWinnerChallenge.id) {
+                return { data: alreadyWinnerChallenge, error: null };
+              }
+              return { data: null, error: null };
+            },
+          };
+          return chain;
+        }
+        throw new Error(`Unexpected table ${table}`);
+      });
+
+      try {
+        const nonAdminRes = await fetch(
+          `${baseUrl}/admin/challenges/${verifyingChallenge.id}/draw-winner`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: makeAuthToken(false),
+              'Content-Type': 'application/json',
+            },
+          }
+        );
+        expect(nonAdminRes.status).toBe(403);
+
+        const verifyingRes = await fetch(
+          `${baseUrl}/admin/challenges/${verifyingChallenge.id}/draw-winner`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: makeAuthToken(true),
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({}),
+          }
+        );
+        expect(verifyingRes.status).toBe(400);
+
+        const alreadyDrawnRes = await fetch(
+          `${baseUrl}/admin/challenges/${alreadyWinnerChallenge.id}/draw-winner`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: makeAuthToken(true),
+              'Content-Type': 'application/json',
+            },
+          }
+        );
+        expect(alreadyDrawnRes.status).toBe(200);
+        const alreadyBody = (await alreadyDrawnRes.json()) as any;
+        expect(alreadyBody.alreadySelected).toBe(true);
+        expect(alreadyBody.data.winnerId).toBe('winner-existing');
+      } finally {
+        fromSpy.mockRestore();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
       }
     });
   });

@@ -1580,13 +1580,19 @@ export async function handlePostCommentEvent(commentId: string): Promise<void> {
 
 // ─── Challenge Winner Selection & Announcement Push Events ─────────
 
+export interface WinnerSelectionOptions {
+  now?: Date;
+  allowDuringVerification?: boolean;
+}
+
 /**
  * Executes winner selection for challenges with prize draws that have completed.
  * Selects winner among 100% qualified participants, atomically locks in DB,
  * and sends push notifications to winner ("You won! 🏆") and subscribers ("Winners Announced 🎉").
  */
 export async function handleChallengeWinnerSelectionEvent(
-  challengeId: string
+  challengeId: string,
+  options: WinnerSelectionOptions = {}
 ): Promise<{ winnerId: string | null; notifiedSubscribersCount: number }> {
   // 1. Fetch challenge
   const { data: challenge, error: cErr } = await supabase
@@ -1599,12 +1605,13 @@ export async function handleChallengeWinnerSelectionEvent(
   if (!challenge.has_prize_draw || !challenge.is_official) return { winnerId: null, notifiedSubscribersCount: 0 };
   if (challenge.winner_user_id) return { winnerId: challenge.winner_user_id, notifiedSubscribersCount: 0 };
 
-  const now = new Date();
+  const now = options.now ?? new Date();
   const end = new Date(challenge.end_at);
   const announcementTime = new Date(end.getTime() + 24 * 60 * 60 * 1000);
 
-  // Allow winner selection once end time has passed (or countdown completed)
-  if (now < end) {
+  // Wait until the 24h verification countdown finishes unless manually overridden after end_at
+  const readyAt = options.allowDuringVerification ? end : announcementTime;
+  if (now < readyAt) {
     return { winnerId: null, notifiedSubscribersCount: 0 };
   }
 
@@ -1786,4 +1793,43 @@ export async function handleChallengeWinnerSelectionEvent(
   }
 
   return { winnerId, notifiedSubscribersCount: notifiedCount };
+}
+
+/**
+ * Scheduled cron job: scans for completed official prize-draw challenges whose
+ * 24-hour verification countdown has elapsed and executes winner selection + notifications.
+ */
+export async function processChallengeWinnerSelectionJob(
+  now: Date = new Date()
+): Promise<{ challengesChecked: number; winnersSelected: number }> {
+  const verificationCutoffIso = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+
+  const { data: dueChallenges, error } = await supabase
+    .from(TABLE_CHALLENGES)
+    .select('id')
+    .eq('is_official', true)
+    .eq('has_prize_draw', true)
+    .is('winner_user_id', null)
+    .lte('end_at', verificationCutoffIso);
+
+  if (error || !dueChallenges || dueChallenges.length === 0) {
+    return { challengesChecked: 0, winnersSelected: 0 };
+  }
+
+  let winnersSelected = 0;
+  for (const ch of dueChallenges) {
+    try {
+      const res = await handleChallengeWinnerSelectionEvent(ch.id, { now });
+      if (res.winnerId) {
+        winnersSelected++;
+      }
+    } catch (err) {
+      console.error(`[winnerSelectionJob] Failed to draw winner for challenge ${ch.id}:`, err);
+    }
+  }
+
+  return {
+    challengesChecked: dueChallenges.length,
+    winnersSelected,
+  };
 }

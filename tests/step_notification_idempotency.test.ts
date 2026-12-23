@@ -313,6 +313,9 @@ describe('Push Notification Idempotency & Deduplication', () => {
         .spyOn(notificationEventService, 'processChallengeEndingSoonJob')
         .mockResolvedValue({ challengesChecked: 0, sent: 0 });
       jest
+        .spyOn(notificationEventService, 'processChallengeWinnerSelectionJob')
+        .mockResolvedValue({ challengesChecked: 0, winnersSelected: 0 });
+      jest
         .spyOn(notificationEventService, 'processWeeklyReportReadyJob')
         .mockResolvedValue({ evaluated: 0, sent: 0 });
 

@@ -9,6 +9,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { supabase } from '../config/database';
 import * as challengeService from '../services/challengeService';
+import { handleChallengeWinnerSelectionEvent } from '../services/notificationEventService';
+import { resolveChallengeIdOrThrow } from '../utils/shortIdResolver';
 import {
   isBase64ImageDataUrl,
   uploadValidatedBase64Image,
@@ -1188,6 +1190,101 @@ export const deleteAdminChallenge = async (req: Request, res: Response, next: Ne
     }
     res.status(200).json({ success: true, message: 'Challenge deleted successfully' });
   } catch (error) {
+    next(error);
+  }
+};
+
+export const drawAdminChallengeWinner = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const id = await resolveChallengeIdOrThrow(req.params.id);
+    const allowDuringVerification = Boolean(req.body?.allowDuringVerification);
+
+    const { data: challenge, error } = await supabase
+      .from('challenges')
+      .select(
+        'id, title, is_official, has_prize_draw, end_at, winner_user_id, winner_selected_at, winner_announced_at'
+      )
+      .eq('id', id)
+      .maybeSingle();
+
+    if (error) {
+      if (error.code === '22P02') {
+        res.status(404).json({ success: false, message: 'Challenge not found' });
+        return;
+      }
+      throw error;
+    }
+    if (!challenge) {
+      res.status(404).json({ success: false, message: 'Challenge not found' });
+      return;
+    }
+
+    if (!challenge.is_official || !challenge.has_prize_draw) {
+      res.status(400).json({
+        success: false,
+        message: 'Winner draw is only available for official Sabi Sweat prize draw challenges',
+      });
+      return;
+    }
+
+    if (challenge.winner_user_id) {
+      res.status(200).json({
+        success: true,
+        alreadySelected: true,
+        data: {
+          challengeId: challenge.id,
+          winnerId: challenge.winner_user_id,
+          winnerSelectedAt: challenge.winner_selected_at ?? null,
+          winnerAnnouncedAt: challenge.winner_announced_at ?? null,
+          notifiedSubscribersCount: 0,
+        },
+      });
+      return;
+    }
+
+    const now = new Date();
+    const end = new Date(challenge.end_at);
+    const announcementTime = new Date(end.getTime() + 24 * 60 * 60 * 1000);
+
+    if (now < end) {
+      res.status(400).json({
+        success: false,
+        message: 'Challenge has not ended yet',
+      });
+      return;
+    }
+
+    if (!allowDuringVerification && now < announcementTime) {
+      res.status(400).json({
+        success: false,
+        message:
+          'Challenge is still in the 24-hour verification window. Pass allowDuringVerification: true to draw early.',
+      });
+      return;
+    }
+
+    const result = await handleChallengeWinnerSelectionEvent(challenge.id, {
+      now,
+      allowDuringVerification,
+    });
+
+    res.status(200).json({
+      success: true,
+      alreadySelected: false,
+      data: {
+        challengeId: challenge.id,
+        winnerId: result.winnerId,
+        notifiedSubscribersCount: result.notifiedSubscribersCount,
+        ...(result.winnerId
+          ? {}
+          : { message: 'No qualified participants met the challenge goal' }),
+      },
+    });
+  } catch (error: any) {
+    if (error?.status) {
+      res.status(error.status).json({ success: false, message: error.message });
+      return;
+    }
     next(error);
   }
 };

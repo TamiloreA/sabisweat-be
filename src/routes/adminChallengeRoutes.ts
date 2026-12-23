@@ -19,6 +19,7 @@ import {
   updateAdminChallenge,
   updateAdminChallengeFeatured,
   deleteAdminChallenge,
+  drawAdminChallengeWinner,
 } from '../controllers/adminChallengeController';
 
 const router = Router();
@@ -330,6 +331,41 @@ router.patch('/:id', requireAuth, updateAdminChallenge);
  *         description: Challenge not found
  */
 router.delete('/:id', requireAuth, deleteAdminChallenge);
+
+/**
+ * @openapi
+ * /admin/challenges/{id}/draw-winner:
+ *   post:
+ *     summary: Trigger or verify winner draw for a completed prize-draw challenge (Admin)
+ *     tags: [Admin Challenges]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *         description: Challenge UUID or 8-character shortId
+ *     requestBody:
+ *       required: false
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               allowDuringVerification:
+ *                 type: boolean
+ *                 default: false
+ *     responses:
+ *       200:
+ *         description: Winner selected (or previously locked winner returned idempotently)
+ *       400:
+ *         description: Challenge ineligible or still active / verifying without override
+ *       404:
+ *         description: Challenge not found
+ */
+router.post('/:id/draw-winner', requireAuth, drawAdminChallengeWinner);
 
 export default router;
 
