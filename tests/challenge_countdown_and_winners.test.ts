@@ -3,6 +3,7 @@
  */
 
 import { handleChallengeWinnerSelectionEvent } from '../src/services/notificationEventService';
+import * as notificationDispatcher from '../src/services/notificationDispatcher';
 import { subscribeAnnouncement, getQualifiedParticipants } from '../src/services/challengeService';
 import { notificationTemplates } from '../src/services/notificationTemplates';
 import { supabase } from '../src/config/database';
@@ -45,6 +46,183 @@ describe('Challenge Countdown Lifecycle & Winner Announcement', () => {
       const result = await handleChallengeWinnerSelectionEvent('00000000-0000-0000-0000-000000000099');
       expect(result.winnerId).toBeNull();
       expect(result.notifiedSubscribersCount).toBe(0);
+    });
+
+    it('enforces 100,000-step goal and post-join window for legacy goal_type "steps" prize draws', async () => {
+      const feelItChallenge = {
+        id: 'ch-feel-it',
+        title: 'Feel It Step Challenge',
+        subtitle: 'Reach 100,000 steps',
+        goal_type: 'steps',
+        goal_value: 100000,
+        start_at: '2026-12-23T00:00:00.000Z',
+        end_at: '2027-01-03T23:59:00.000Z',
+        is_official: true,
+        has_prize_draw: true,
+        winner_user_id: null,
+      };
+
+      const originalNow = Date.now;
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      jest.setSystemTime(new Date('2027-01-04T01:00:00.000Z'));
+
+      const dispatchSpy = jest
+        .spyOn(notificationDispatcher, 'dispatchNotification')
+        .mockResolvedValue({} as any);
+
+      let lockedWinnerPayload: any = null;
+      const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+        if (table === 'challenges') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: async () => ({ data: feelItChallenge, error: null }),
+              }),
+            }),
+            update: (payload: any) => {
+              lockedWinnerPayload = payload;
+              return {
+                eq: () => ({
+                  is: () => ({
+                    select: () => ({
+                      maybeSingle: async () => ({
+                        data: { id: 'ch-feel-it', winner_user_id: payload.winner_user_id },
+                        error: null,
+                      }),
+                    }),
+                  }),
+                }),
+              };
+            },
+          } as any;
+        }
+        if (table === 'challenge_participants') {
+          return {
+            select: () => ({
+              eq: () => ({
+                is: () => ({
+                  // initial participant query
+                  then: (resolve: any) =>
+                    Promise.resolve({
+                      data: [
+                        // Walked 99,999 after joining -> must NOT qualify
+                        { user_id: 'u-almost', joined_at: '2026-12-23T08:00:00.000Z' },
+                        // Walked 120k BEFORE joining on Dec 28, only 20k after -> must NOT qualify
+                        { user_id: 'u-prejoin', joined_at: '2026-12-28T08:00:00.000Z' },
+                        // Walked 105k AFTER joining -> ONLY qualified user
+                        { user_id: 'u-qualified', joined_at: '2026-12-24T08:00:00.000Z' },
+                      ],
+                      error: null,
+                    }).then(resolve),
+                }),
+                eq: () => ({
+                  is: () => ({
+                    neq: async () => ({ data: [], error: null }),
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'daily_steps') {
+          return {
+            select: () => ({
+              in: () => ({
+                gte: () => ({
+                  lte: async () => ({
+                    data: [
+                      { user_id: 'u-almost', date: '2026-12-25', steps: 99999 },
+                      { user_id: 'u-prejoin', date: '2026-12-24', steps: 120000 },
+                      { user_id: 'u-prejoin', date: '2026-12-29', steps: 20000 },
+                      { user_id: 'u-qualified', date: '2026-12-25', steps: 60000 },
+                      { user_id: 'u-qualified', date: '2026-12-26', steps: 45000 },
+                    ],
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        throw new Error(`Unexpected table ${table}`);
+      });
+
+      try {
+        const result = await handleChallengeWinnerSelectionEvent('ch-feel-it');
+        expect(result.winnerId).toBe('u-qualified');
+        expect(lockedWinnerPayload?.winner_user_id).toBe('u-qualified');
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        fromSpy.mockRestore();
+        dispatchSpy.mockRestore();
+        jest.useRealTimers();
+        Date.now = originalNow;
+      }
+    });
+
+    it('returns null winner when no participant reaches the 100,000-step goal', async () => {
+      const feelItChallenge = {
+        id: 'ch-feel-it-none',
+        title: 'Feel It Step Challenge',
+        subtitle: 'Reach 100,000 steps',
+        goal_type: 'steps',
+        goal_value: 100000,
+        start_at: '2026-12-23T00:00:00.000Z',
+        end_at: '2027-01-03T23:59:00.000Z',
+        is_official: true,
+        has_prize_draw: true,
+        winner_user_id: null,
+      };
+
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      jest.setSystemTime(new Date('2027-01-04T01:00:00.000Z'));
+
+      const fromSpy = jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+        if (table === 'challenges') {
+          return {
+            select: () => ({
+              eq: () => ({
+                single: async () => ({ data: feelItChallenge, error: null }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'challenge_participants') {
+          return {
+            select: () => ({
+              eq: () => ({
+                is: async () => ({
+                  data: [{ user_id: 'u-low', joined_at: '2026-12-23T08:00:00.000Z' }],
+                  error: null,
+                }),
+              }),
+            }),
+          } as any;
+        }
+        if (table === 'daily_steps') {
+          return {
+            select: () => ({
+              in: () => ({
+                gte: () => ({
+                  lte: async () => ({
+                    data: [{ user_id: 'u-low', date: '2026-12-25', steps: 15000 }],
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          } as any;
+        }
+        throw new Error(`Unexpected table ${table}`);
+      });
+
+      try {
+        const result = await handleChallengeWinnerSelectionEvent('ch-feel-it-none');
+        expect(result).toEqual({ winnerId: null, notifiedSubscribersCount: 0 });
+      } finally {
+        fromSpy.mockRestore();
+        jest.useRealTimers();
+      }
     });
   });
 

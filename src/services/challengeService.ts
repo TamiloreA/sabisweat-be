@@ -153,13 +153,13 @@ function mapProfileToUser(profile: ProfileRow | undefined, fallbackId: string) {
   };
 }
 
-function daysBetween(startStr: string, endStr: string): number {
+export function daysBetween(startStr: string, endStr: string): number {
   const start = new Date(startStr);
   const end = new Date(endStr);
   return Math.max(1, Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)));
 }
 
-function resolveChallengeTimezone(challenge: any): string {
+export function resolveChallengeTimezone(challenge: any): string {
   if (challenge?.timezone || challenge?.time_zone) {
     return challenge.timezone || challenge.time_zone;
   }
@@ -172,7 +172,7 @@ function resolveChallengeTimezone(challenge: any): string {
   return 'Africa/Lagos';
 }
 
-function formatDateInTimezone(dateInput: string | Date, timezone: string): string {
+export function formatDateInTimezone(dateInput: string | Date, timezone: string): string {
   try {
     const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
     return new Intl.DateTimeFormat('en-CA', {

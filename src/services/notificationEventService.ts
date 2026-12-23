@@ -5,12 +5,19 @@
  * 2. Challenges Engine: Daily Step, Steps Goal, and Most Steps
  */
 
+import { randomInt } from 'crypto';
 import { supabase } from '../config/database';
 import { dispatchNotification } from './notificationDispatcher';
 import { notificationTemplates, resolveChallengeNotificationImage } from './notificationTemplates';
 import { getCurrentStreak } from './streaksService';
 import { getApplicableGoalForDate } from './stepGoalHistoryService';
-import { getLeaderboard } from './challengeService';
+import {
+  daysBetween,
+  formatDateInTimezone,
+  getLeaderboard,
+  normalizeGoalType,
+  resolveChallengeTimezone,
+} from './challengeService';
 import { resolveUserAvatarUrl, resolveStreakNotificationImageUrl } from '../utils/avatarResolver';
 import {
   evaluateStepSyncReminder,
@@ -1612,37 +1619,76 @@ export async function handleChallengeWinnerSelectionEvent(
     return { winnerId: null, notifiedSubscribersCount: 0 };
   }
 
-  // 3. Compute qualifications
-  const startDate = new Date(challenge.start_at).toISOString().split('T')[0];
-  const endDate = new Date(challenge.end_at).toISOString().split('T')[0];
-  const goalType = challenge.goal_type || 'steps';
-  const goalValue = challenge.goal_value || 1;
+  // 3. Compute qualifications using normalized goalType, challenge timezone, and post-join date window
+  const challengeTimezone = resolveChallengeTimezone(challenge);
+  const challengeStartDateStr = formatDateInTimezone(challenge.start_at, challengeTimezone);
+  const challengeEndDateStr = formatDateInTimezone(challenge.end_at, challengeTimezone);
+  const goalType = normalizeGoalType(challenge.goal_type, challenge.title, challenge.subtitle);
+  const defaultGoalValue =
+    goalType === 'most_steps' ? 0 : goalType === 'steps_goal' ? 50000 : 10000;
+  const rawGoalValue = Number(challenge.goal_value);
+  const goalValue = Number.isFinite(rawGoalValue) && rawGoalValue > 0 ? rawGoalValue : defaultGoalValue;
+  const totalDays = daysBetween(challenge.start_at, challenge.end_at);
+
+  const participantIds = participants.map((p) => p.user_id);
+  const effectiveStartByUser = new Map<string, string>();
+  const dailyStepsByUser = new Map<string, Map<string, number>>();
+  for (const p of participants) {
+    const joinedDateStr = p.joined_at
+      ? formatDateInTimezone(p.joined_at, challengeTimezone)
+      : challengeStartDateStr;
+    effectiveStartByUser.set(
+      p.user_id,
+      joinedDateStr > challengeStartDateStr ? joinedDateStr : challengeStartDateStr
+    );
+    dailyStepsByUser.set(p.user_id, new Map());
+  }
+
+  const STEP_QUERY_CHUNK_SIZE = 200;
+  for (let i = 0; i < participantIds.length; i += STEP_QUERY_CHUNK_SIZE) {
+    const batchIds = participantIds.slice(i, i + STEP_QUERY_CHUNK_SIZE);
+    const { data: stepRows, error: sErr } = await supabase
+      .from(TABLE_DAILY_STEPS)
+      .select('user_id, steps, date')
+      .in('user_id', batchIds)
+      .gte('date', challengeStartDateStr)
+      .lte('date', challengeEndDateStr);
+
+    if (sErr) throw sErr;
+
+    for (const row of stepRows ?? []) {
+      const effectiveStart = effectiveStartByUser.get(row.user_id);
+      if (!effectiveStart) continue;
+      if (row.date >= effectiveStart && row.date <= challengeEndDateStr) {
+        const userDays = dailyStepsByUser.get(row.user_id)!;
+        userDays.set(row.date, (userDays.get(row.date) || 0) + (row.steps || 0));
+      }
+    }
+  }
 
   const qualified: Array<{ userId: string; steps: number; joinedAt: string }> = [];
 
   for (const p of participants) {
-    const { data: stepRows } = await supabase
-      .from(TABLE_DAILY_STEPS)
-      .select('steps')
-      .eq('user_id', p.user_id)
-      .gte('date', startDate)
-      .lte('date', endDate);
+    const userDays = dailyStepsByUser.get(p.user_id);
+    let totalSteps = 0;
+    let daysCompleted = 0;
 
-    const rows = stepRows || [];
-    const totalSteps = rows.reduce((sum, r) => sum + (r.steps || 0), 0);
+    if (userDays) {
+      for (const daySteps of userDays.values()) {
+        totalSteps += daySteps;
+        if (goalValue > 0 && daySteps >= goalValue) {
+          daysCompleted++;
+        }
+      }
+    }
 
     let isQualified = false;
     if (goalType === 'daily_step') {
-      const daysCompleted = rows.filter((r) => (r.steps || 0) >= goalValue).length;
-      const totalDays = Math.max(
-        1,
-        Math.round((end.getTime() - new Date(challenge.start_at).getTime()) / (1000 * 60 * 60 * 24))
-      );
       isQualified = daysCompleted >= totalDays;
     } else if (goalType === 'steps_goal') {
       isQualified = totalSteps >= goalValue;
     } else {
-      // most_steps: any verified steps
+      // most_steps: any verified steps during the challenge window
       isQualified = totalSteps > 0;
     }
 
@@ -1661,12 +1707,15 @@ export async function handleChallengeWinnerSelectionEvent(
     // Sort descending by steps, tie-breaker: earlier joinedAt
     qualified.sort((a, b) => {
       if (b.steps !== a.steps) return b.steps - a.steps;
-      return new Date(a.joinedAt).getTime() - new Date(b.joinedAt).getTime();
+      const aTime = new Date(a.joinedAt).getTime();
+      const bTime = new Date(b.joinedAt).getTime();
+      if (aTime !== bTime) return aTime - bTime;
+      return a.userId.localeCompare(b.userId);
     });
     winnerId = qualified[0].userId;
   } else {
-    // Random draw among 100% qualified participants
-    const randomIndex = Math.floor(Math.random() * qualified.length);
+    // Cryptographically random draw among 100% qualified participants
+    const randomIndex = randomInt(qualified.length);
     winnerId = qualified[randomIndex].userId;
   }
 
