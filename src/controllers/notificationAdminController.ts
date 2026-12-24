@@ -4,11 +4,18 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { randomUUID } from 'crypto';
 import {
   dispatchNotification,
   resolveRichPushImageUrl,
   applyRichPushImage,
 } from '../services/notificationDispatcher';
+import {
+  BroadcastChannel,
+  dispatchNotificationToAllUsers,
+  fetchAllBroadcastUserIds,
+  VALID_NOTIFICATION_CHANNELS,
+} from '../services/notificationBroadcastService';
 import { sendPushChunked } from '../services/expoPushService';
 import { runAllCronTasks } from '../services/notificationCronService';
 import { disburseChallengeRewards } from '../services/notificationEventService';
@@ -66,6 +73,122 @@ export const dispatchToUser = async (req: Request, res: Response, next: NextFunc
       data: result,
       sent: result.pushTicketsCount,
       unreadCount: result.unreadCount,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const dispatchToAllUsers = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const {
+      title,
+      body,
+      data,
+      type,
+      imageUrl,
+      image,
+      image_url,
+      mediaUrl,
+      richContent,
+      fcm_options,
+      channel,
+      emailSubject,
+      emailHtml,
+      idempotencyKey,
+      dryRun,
+      async: runAsync,
+      concurrency,
+    } = req.body ?? {};
+
+    const cleanTitle = typeof title === 'string' ? title.trim() : '';
+    const cleanBody = typeof body === 'string' ? body.trim() : '';
+
+    if (!cleanTitle || !cleanBody) {
+      res.status(400).json({ success: false, message: 'title and body are required' });
+      return;
+    }
+
+    const resolvedChannel: BroadcastChannel = (channel || 'all') as BroadcastChannel;
+    if (!VALID_NOTIFICATION_CHANNELS.includes(resolvedChannel)) {
+      res.status(400).json({
+        success: false,
+        message: `channel must be one of: ${VALID_NOTIFICATION_CHANNELS.join(', ')}`,
+      });
+      return;
+    }
+
+    const resolvedImageUrl = resolveRichPushImageUrl({
+      imageUrl,
+      image,
+      image_url,
+      mediaUrl,
+      richContent,
+      fcm_options,
+      data,
+    });
+
+    const resolvedType = type || data?.type || 'CUSTOM_NOTIFICATION';
+    const userIds = await fetchAllBroadcastUserIds(resolvedChannel);
+
+    if (runAsync && !dryRun) {
+      const broadcastId =
+        typeof idempotencyKey === 'string' && idempotencyKey.trim()
+          ? idempotencyKey.trim()
+          : randomUUID();
+
+      dispatchNotificationToAllUsers(
+        {
+          type: resolvedType,
+          title: cleanTitle,
+          body: cleanBody,
+          imageUrl: resolvedImageUrl ?? (typeof imageUrl === 'string' ? imageUrl : undefined),
+          data: data || {},
+          channel: resolvedChannel,
+          emailSubject,
+          emailHtml,
+          idempotencyKey: broadcastId,
+          concurrency,
+        },
+        userIds
+      ).catch((err) => {
+        console.error(`[notificationAdmin] Background broadcast ${broadcastId} failed:`, err);
+      });
+
+      res.status(202).json({
+        ok: true,
+        success: true,
+        queued: true,
+        broadcastId,
+        targetUsers: userIds.length,
+      });
+      return;
+    }
+
+    const result = await dispatchNotificationToAllUsers(
+      {
+        type: resolvedType,
+        title: cleanTitle,
+        body: cleanBody,
+        imageUrl: resolvedImageUrl ?? (typeof imageUrl === 'string' ? imageUrl : undefined),
+        data: data || {},
+        channel: resolvedChannel,
+        emailSubject,
+        emailHtml,
+        idempotencyKey,
+        dryRun: Boolean(dryRun),
+        concurrency,
+      },
+      userIds
+    );
+
+    res.status(200).json({
+      ok: true,
+      success: true,
+      data: result,
+      sent: result.pushTicketsSent,
+      totalUsers: result.targetUsers,
+      inAppCreated: result.inAppCreated,
     });
   } catch (error) {
     next(error);

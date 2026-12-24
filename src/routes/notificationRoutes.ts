@@ -4,7 +4,7 @@
  */
 
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, requireAdmin } from '../middleware/auth';
 import {
   getNotifications,
   getUnreadCount,
@@ -13,7 +13,11 @@ import {
   markAsUnread,
   markAllAsRead,
 } from '../controllers/inboxController';
-import { dispatchToUser, runCron } from '../controllers/notificationAdminController';
+import {
+  dispatchToUser,
+  dispatchToAllUsers,
+  runCron,
+} from '../controllers/notificationAdminController';
 
 const router = Router();
 
@@ -108,6 +112,51 @@ router.patch('/read-all', requireAuth, markAllAsRead);
  *         description: Dispatch result
  */
 router.post('/dispatch', requireAuth, dispatchToUser);
+
+/**
+ * @openapi
+ * /notifications/broadcast:
+ *   post:
+ *     summary: Broadcast notification to all users across channels (Admin)
+ *     tags: [Notifications]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [title, body]
+ *             properties:
+ *               title:
+ *                 type: string
+ *               body:
+ *                 type: string
+ *               type:
+ *                 type: string
+ *                 example: "CUSTOM_NOTIFICATION"
+ *               imageUrl:
+ *                 type: string
+ *               channel:
+ *                 type: string
+ *                 enum: [all, push, in_app, email, push_only]
+ *                 default: all
+ *               idempotencyKey:
+ *                 type: string
+ *               dryRun:
+ *                 type: boolean
+ *               async:
+ *                 type: boolean
+ *               data:
+ *                 type: object
+ *     responses:
+ *       200:
+ *         description: Broadcast dispatch summary
+ *       202:
+ *         description: Broadcast queued in background
+ */
+router.post('/broadcast', requireAuth, requireAdmin, dispatchToAllUsers);
 
 /**
  * @openapi

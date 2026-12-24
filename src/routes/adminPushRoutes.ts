@@ -4,10 +4,11 @@
  */
 
 import { Router } from 'express';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, requireAdmin } from '../middleware/auth';
 import { getUserDevices } from '../controllers/deviceController';
 import {
   dispatchToUser,
+  dispatchToAllUsers,
   sendTestPush,
   runCron,
   disburseRewards,
@@ -59,6 +60,60 @@ router.get('/tokens', requireAuth, getUserDevices);
  *         description: Notification dispatched
  */
 router.post('/send-to-user', requireAuth, dispatchToUser);
+
+/**
+ * @openapi
+ * /admin/push/send-to-all:
+ *   post:
+ *     summary: Broadcast a notification to all users (Admin)
+ *     description: Sends an in-app and/or push/email notification across all registered Sabi Sweat users.
+ *     tags: [Admin Push]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [title, body]
+ *             properties:
+ *               title:
+ *                 type: string
+ *               body:
+ *                 type: string
+ *               type:
+ *                 type: string
+ *                 example: "CUSTOM_NOTIFICATION"
+ *               channel:
+ *                 type: string
+ *                 enum: [all, push, in_app, email, push_only]
+ *                 default: all
+ *               imageUrl:
+ *                 type: string
+ *               idempotencyKey:
+ *                 type: string
+ *               dryRun:
+ *                 type: boolean
+ *                 default: false
+ *               async:
+ *                 type: boolean
+ *                 default: false
+ *               data:
+ *                 type: object
+ *     responses:
+ *       200:
+ *         description: Broadcast notification dispatched synchronously
+ *       202:
+ *         description: Broadcast queued for asynchronous execution
+ *       400:
+ *         description: Missing title/body or invalid channel
+ *       401:
+ *         description: Missing or invalid bearer token
+ *       403:
+ *         description: Administrator privileges required
+ */
+router.post('/send-to-all', requireAuth, requireAdmin, dispatchToAllUsers);
 
 /**
  * @openapi
