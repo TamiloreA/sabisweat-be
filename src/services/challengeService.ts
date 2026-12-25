@@ -1275,7 +1275,9 @@ export async function getLeaderboard(
   const endDate = formatDateInTimezone(challenge.end_at, challengeTimezone);
   const goalType = normalizeGoalType(challenge.goal_type, challenge.title, challenge.subtitle);
   const isDailyStep = goalType === 'daily_step';
+  const isStepsGoal = goalType === 'steps_goal';
   const dailyTarget = typeof challenge.goal_value === 'number' && challenge.goal_value > 0 ? challenge.goal_value : 10000;
+  const stepsGoalTarget = typeof challenge.goal_value === 'number' && challenge.goal_value > 0 ? challenge.goal_value : 50000;
   const challengeTotalDays = daysBetween(challenge.start_at, challenge.end_at);
 
   // Do not expose rankings or participants before the challenge has started
@@ -1333,23 +1335,39 @@ export async function getLeaderboard(
     const userDays = userDailyMap.get(uid);
     let totalSteps = 0;
     let successfulDays = 0;
+    let qualifiedDate: string | null = null;
+
     if (userDays) {
-      for (const steps of userDays.values()) {
+      const sortedDates = Array.from(userDays.keys()).sort();
+      for (const dateStr of sortedDates) {
+        const steps = userDays.get(dateStr) || 0;
         totalSteps += steps;
         if (steps >= dailyTarget) {
           successfulDays++;
         }
+        if (isStepsGoal && qualifiedDate === null && totalSteps >= stepsGoalTarget) {
+          qualifiedDate = dateStr;
+        }
       }
     }
+
+    const qualified = isStepsGoal && totalSteps >= stepsGoalTarget;
+    const displaySteps = qualified ? stepsGoalTarget : totalSteps;
+
     return {
       userId: uid,
-      steps: totalSteps,
+      steps: displaySteps,
       successfulDays,
+      qualified,
+      qualifiedDate,
+      joinedAt: partMap.get(uid) || '',
     };
   });
 
-  // Sort based on goalType: daily_step sorts by successfulDays DESC, then steps DESC
-  // steps_goal and most_steps sort by steps DESC
+  // Sort based on goalType:
+  // - daily_step: successfulDays DESC, then steps DESC
+  // - steps_goal: qualified users first (ordered by earliest qualification date, then joinedAt), then steps DESC
+  // - most_steps: steps DESC
   const ranked = userMetrics.sort((a, b) => {
     if (isDailyStep) {
       if (b.successfulDays !== a.successfulDays) {
@@ -1359,6 +1377,24 @@ export async function getLeaderboard(
         return b.steps - a.steps;
       }
       return a.userId.localeCompare(b.userId);
+    }
+    if (isStepsGoal) {
+      if (a.qualified !== b.qualified) {
+        return a.qualified ? -1 : 1;
+      }
+      if (a.qualified && b.qualified) {
+        const aQual = a.qualifiedDate || '9999-12-31';
+        const bQual = b.qualifiedDate || '9999-12-31';
+        if (aQual !== bQual) {
+          return aQual.localeCompare(bQual);
+        }
+        const aJoin = a.joinedAt ? new Date(a.joinedAt).getTime() : Number.MAX_SAFE_INTEGER;
+        const bJoin = b.joinedAt ? new Date(b.joinedAt).getTime() : Number.MAX_SAFE_INTEGER;
+        if (aJoin !== bJoin) {
+          return aJoin - bJoin;
+        }
+        return a.userId.localeCompare(b.userId);
+      }
     }
     if (b.steps !== a.steps) {
       return b.steps - a.steps;
@@ -1385,6 +1421,20 @@ export async function getLeaderboard(
 
   const profileMap = await fetchProfilesMap(profileIdsToFetch);
 
+  const formatLeaderboardScore = (metric: {
+    steps: number;
+    successfulDays: number;
+    qualified: boolean;
+  }): string => {
+    if (isDailyStep) {
+      return `${metric.successfulDays}/${challengeTotalDays}`;
+    }
+    if (isStepsGoal && metric.qualified) {
+      return 'Qualified';
+    }
+    return formatStepsAsScore(metric.steps);
+  };
+
   if (currentUserId && isParticipant) {
     const userRank = userIndex + 1;
     const userMetric = ranked[userIndex];
@@ -1392,7 +1442,8 @@ export async function getLeaderboard(
       rank: userRank,
       user: mapProfileToUser(profileMap.get(currentUserId), currentUserId),
       steps: userMetric.steps,
-      score: isDailyStep ? `${userMetric.successfulDays}/${challengeTotalDays}` : formatStepsAsScore(userMetric.steps),
+      score: formatLeaderboardScore(userMetric),
+      ...(isStepsGoal ? { qualified: userMetric.qualified } : {}),
       ...(isDailyStep ? { successfulDays: userMetric.successfulDays, totalDays: challengeTotalDays } : {}),
     };
   }
@@ -1401,7 +1452,8 @@ export async function getLeaderboard(
     rank: start + i + 1,
     user: mapProfileToUser(profileMap.get(r.userId), r.userId),
     steps: r.steps,
-    score: isDailyStep ? `${r.successfulDays}/${challengeTotalDays}` : formatStepsAsScore(r.steps),
+    score: formatLeaderboardScore(r),
+    ...(isStepsGoal ? { qualified: r.qualified } : {}),
     ...(isDailyStep ? { successfulDays: r.successfulDays, totalDays: challengeTotalDays } : {}),
   }));
 

@@ -142,4 +142,187 @@ describe('Pre-start challenge leaderboard guard (3.1)', () => {
       },
     });
   });
+
+  it('caps steps at goal_value, displays "Qualified", and ranks earliest qualifiers first on steps_goal challenges', async () => {
+    const participants = [
+      { user_id: 'u-first-qual', joined_at: '2026-12-23T08:00:00.000Z' },
+      { user_id: 'u-more-steps-later', joined_at: '2026-12-23T08:00:00.000Z' },
+      { user_id: 'u-in-progress', joined_at: '2026-12-23T08:00:00.000Z' },
+    ];
+
+    const dailySteps = [
+      // Qualified on Dec 24 (105k), then walked extra 30k on Dec 25 -> 135k raw
+      { user_id: 'u-first-qual', date: '2026-12-24', steps: 105000 },
+      { user_id: 'u-first-qual', date: '2026-12-25', steps: 30000 },
+      // Qualified on Dec 25 with 180k raw
+      { user_id: 'u-more-steps-later', date: '2026-12-24', steps: 50000 },
+      { user_id: 'u-more-steps-later', date: '2026-12-25', steps: 130000 },
+      // Still below 100k
+      { user_id: 'u-in-progress', date: '2026-12-25', steps: 85000 },
+    ];
+
+    const profiles = [
+      { id: 'u-first-qual', username: 'early_finisher', first_name: 'Early', last_name: 'Finisher' },
+      { id: 'u-more-steps-later', username: 'mega_walker', first_name: 'Mega', last_name: 'Walker' },
+      { id: 'u-in-progress', username: 'almost_there', first_name: 'Almost', last_name: 'There' },
+    ];
+
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'challenges') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              single: jest.fn().mockResolvedValue({
+                data: {
+                  start_at: '2026-12-23T00:00:00.000Z',
+                  end_at: '2027-01-03T23:59:00.000Z',
+                  goal_type: 'steps',
+                  goal_value: 100000,
+                  title: 'Feel It Step Challenge',
+                  subtitle: 'Reach 100,000 steps',
+                },
+                error: null,
+              }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'challenge_participants') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              is: jest.fn().mockResolvedValue({ data: participants, error: null }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'daily_steps') {
+        return {
+          select: jest.fn().mockReturnValue({
+            in: jest.fn().mockReturnValue({
+              gte: jest.fn().mockReturnValue({
+                lte: jest.fn().mockResolvedValue({ data: dailySteps, error: null }),
+              }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'profiles') {
+        return {
+          select: jest.fn().mockReturnValue({
+            in: jest.fn().mockResolvedValue({ data: profiles, error: null }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const result = await challengeService.getLeaderboard('ch-feel-it', 0, 10, 'u-more-steps-later');
+
+    expect(result.goalType).toBe('steps_goal');
+    expect(result.data).toHaveLength(3);
+
+    // #1: qualified earliest (Dec 24), steps capped at 100,000, score "Qualified"
+    expect(result.data[0]).toMatchObject({
+      rank: 1,
+      steps: 100000,
+      score: 'Qualified',
+      qualified: true,
+      user: { id: 'u-first-qual' },
+    });
+
+    // #2: qualified Dec 25, capped at 100,000 (not 180,000), score "Qualified"
+    expect(result.data[1]).toMatchObject({
+      rank: 2,
+      steps: 100000,
+      score: 'Qualified',
+      qualified: true,
+      user: { id: 'u-more-steps-later' },
+    });
+
+    // #3: still counting steps below goal
+    expect(result.data[2]).toMatchObject({
+      rank: 3,
+      steps: 85000,
+      score: '85000',
+      qualified: false,
+      user: { id: 'u-in-progress' },
+    });
+
+    expect(result.currentUser).toMatchObject({
+      rank: 2,
+      steps: 100000,
+      score: 'Qualified',
+      qualified: true,
+    });
+  });
+
+  it('does not cap steps on most_steps race challenges', async () => {
+    jest.spyOn(supabase, 'from').mockImplementation((table: string) => {
+      if (table === 'challenges') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              single: jest.fn().mockResolvedValue({
+                data: {
+                  start_at: '2026-12-01T00:00:00.000Z',
+                  end_at: '2027-01-01T00:00:00.000Z',
+                  goal_type: 'most_steps',
+                  goal_value: 0,
+                  title: 'December Race',
+                  subtitle: 'Most steps wins',
+                },
+                error: null,
+              }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'challenge_participants') {
+        return {
+          select: jest.fn().mockReturnValue({
+            eq: jest.fn().mockReturnValue({
+              is: jest.fn().mockResolvedValue({
+                data: [{ user_id: 'u-racer', joined_at: '2026-12-01T08:00:00.000Z' }],
+                error: null,
+              }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'daily_steps') {
+        return {
+          select: jest.fn().mockReturnValue({
+            in: jest.fn().mockReturnValue({
+              gte: jest.fn().mockReturnValue({
+                lte: jest.fn().mockResolvedValue({
+                  data: [{ user_id: 'u-racer', date: '2026-12-10', steps: 145000 }],
+                  error: null,
+                }),
+              }),
+            }),
+          }),
+        } as any;
+      }
+      if (table === 'profiles') {
+        return {
+          select: jest.fn().mockReturnValue({
+            in: jest.fn().mockResolvedValue({
+              data: [{ id: 'u-racer', username: 'speedy' }],
+              error: null,
+            }),
+          }),
+        } as any;
+      }
+      return {} as any;
+    });
+
+    const result = await challengeService.getLeaderboard('ch-race', 0, 10, 'u-racer');
+    expect(result.data[0]).toMatchObject({
+      rank: 1,
+      steps: 145000,
+      score: '145000',
+    });
+    expect(result.data[0].qualified).toBeUndefined();
+  });
 });

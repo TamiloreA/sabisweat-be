@@ -222,6 +222,7 @@ export interface LeaderboardEntry {
   };
   steps: number;
   score?: string;
+  qualified?: boolean;
   successfulDays?: number;
   totalDays?: number;
 }
