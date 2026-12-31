@@ -1,5 +1,6 @@
 import { randomUUID, randomBytes, timingSafeEqual } from 'crypto';
 import { supabase } from '../config/database';
+import { fetchDailyStepsForUsers } from '../utils/dailyStepsQuery';
 import { AuthClaims } from '../middleware/auth';
 import {
   CreatePostInput,
@@ -2976,15 +2977,8 @@ export async function getClubLeaderboard(
     memberEligibleStartMap.set(m.user_id, eligibleStart);
   }
 
-  // Fetch daily_steps for all members within the month
-  const { data: stepsRows, error: sErr } = await supabase
-    .from(DAILY_STEPS_TABLE)
-    .select('user_id, steps, date')
-    .in('user_id', memberIds)
-    .gte('date', monthStartDate)
-    .lte('date', monthEndDate);
-
-  if (sErr) throw sErr;
+  // Fetch daily_steps for all members within the month (chunked & paginated past PostgREST 1,000-row cap)
+  const stepsRows = await fetchDailyStepsForUsers(memberIds, monthStartDate, monthEndDate);
 
   const stepsMap = new Map<string, number>();
   for (const uid of memberIds) {

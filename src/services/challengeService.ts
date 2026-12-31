@@ -24,6 +24,7 @@ import type {
 import type { CompletedChallengeDetail } from '../models/achievementModel';
 import { handleChallengeCreatedEvent } from './notificationEventService';
 import { getGeoPriority } from '../utils/geoHierarchy';
+import { fetchDailyStepsForUsers, DailyStepRecord } from '../utils/dailyStepsQuery';
 import { recordPointsTransaction } from './pointsService';
 import {
   isFullUuid,
@@ -261,14 +262,10 @@ async function getMostStepsLeaderStats(
   const participantIds = participants.map((p) => p.user_id);
   const partMap = new Map(participants.map((p) => [p.user_id, p.joined_at]));
 
-  const { data: stepsData, error: sError } = await supabase
-    .from(DAILY_STEPS_TABLE)
-    .select('user_id, steps, date')
-    .in('user_id', participantIds)
-    .gte('date', startDate)
-    .lte('date', endDate);
-
-  if (sError || !stepsData) {
+  let stepsData: DailyStepRecord[];
+  try {
+    stepsData = await fetchDailyStepsForUsers(participantIds, startDate, endDate);
+  } catch {
     return { leaderSteps: 0, totalParticipants: participants.length };
   }
 
@@ -1301,15 +1298,8 @@ export async function getLeaderboard(
   const participantIds = participants.map((p) => p.user_id);
   const partMap = new Map(participants.map((p) => [p.user_id, p.joined_at]));
 
-  // 3. Get daily_steps aggregated per user for the challenge period
-  const { data: stepsData, error: sError } = await supabase
-    .from(DAILY_STEPS_TABLE)
-    .select('user_id, steps, date')
-    .in('user_id', participantIds)
-    .gte('date', startDate)
-    .lte('date', endDate);
-
-  if (sError) throw sError;
+  // 3. Get daily_steps aggregated per user for the challenge period (chunked & paginated past PostgREST 1,000-row cap)
+  const stepsData = await fetchDailyStepsForUsers(participantIds, startDate, endDate);
 
   // Aggregate daily steps and cumulative total per user (only counting on or after they joined)
   const userDailyMap = new Map<string, Map<string, number>>();

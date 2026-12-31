@@ -21,6 +21,7 @@ import {
   resolveWinnerCount,
 } from './challengeService';
 import { resolveUserAvatarUrl, resolveStreakNotificationImageUrl } from '../utils/avatarResolver';
+import { fetchDailyStepsForUsers } from '../utils/dailyStepsQuery';
 import {
   evaluateStepSyncReminder,
   processStepCheckInJob,
@@ -1661,25 +1662,18 @@ export async function handleChallengeWinnerSelectionEvent(
     dailyStepsByUser.set(p.user_id, new Map());
   }
 
-  const STEP_QUERY_CHUNK_SIZE = 200;
-  for (let i = 0; i < participantIds.length; i += STEP_QUERY_CHUNK_SIZE) {
-    const batchIds = participantIds.slice(i, i + STEP_QUERY_CHUNK_SIZE);
-    const { data: stepRows, error: sErr } = await supabase
-      .from(TABLE_DAILY_STEPS)
-      .select('user_id, steps, date')
-      .in('user_id', batchIds)
-      .gte('date', challengeStartDateStr)
-      .lte('date', challengeEndDateStr);
+  const stepRows = await fetchDailyStepsForUsers(
+    participantIds,
+    challengeStartDateStr,
+    challengeEndDateStr
+  );
 
-    if (sErr) throw sErr;
-
-    for (const row of stepRows ?? []) {
-      const effectiveStart = effectiveStartByUser.get(row.user_id);
-      if (!effectiveStart) continue;
-      if (row.date >= effectiveStart && row.date <= challengeEndDateStr) {
-        const userDays = dailyStepsByUser.get(row.user_id)!;
-        userDays.set(row.date, (userDays.get(row.date) || 0) + (row.steps || 0));
-      }
+  for (const row of stepRows) {
+    const effectiveStart = effectiveStartByUser.get(row.user_id);
+    if (!effectiveStart) continue;
+    if (row.date >= effectiveStart && row.date <= challengeEndDateStr) {
+      const userDays = dailyStepsByUser.get(row.user_id)!;
+      userDays.set(row.date, (userDays.get(row.date) || 0) + (row.steps || 0));
     }
   }
 
