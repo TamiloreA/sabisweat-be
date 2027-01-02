@@ -2,6 +2,7 @@
  * Unit Tests for 24-Hour Countdown Lifecycle, Prize Draw & Winner Selection
  */
 
+import crypto from 'crypto';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import app from '../src/app';
@@ -14,6 +15,8 @@ import { subscribeAnnouncement, getQualifiedParticipants } from '../src/services
 import { notificationTemplates } from '../src/services/notificationTemplates';
 import { supabase } from '../src/config/database';
 
+const TEST_JWT_SECRET = 'test-challenge-winners-jwt-secret';
+
 function makeAuthToken(isAdmin = false): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const payload = Buffer.from(
@@ -24,10 +27,27 @@ function makeAuthToken(isAdmin = false): string {
       exp: Math.floor(Date.now() / 1000) + 3600,
     })
   ).toString('base64url');
-  return `Bearer ${header}.${payload}.sig`;
+  const sig = crypto
+    .createHmac('sha256', TEST_JWT_SECRET)
+    .update(`${header}.${payload}`)
+    .digest('base64url');
+  return `Bearer ${header}.${payload}.${sig}`;
 }
 
 describe('Challenge Countdown Lifecycle & Winner Announcement', () => {
+  const originalJwtSecret = process.env.SUPABASE_JWT_SECRET;
+
+  beforeAll(() => {
+    process.env.SUPABASE_JWT_SECRET = TEST_JWT_SECRET;
+  });
+
+  afterAll(() => {
+    if (originalJwtSecret === undefined) {
+      delete process.env.SUPABASE_JWT_SECRET;
+    } else {
+      process.env.SUPABASE_JWT_SECRET = originalJwtSecret;
+    }
+  });
   describe('1. 24-Hour Countdown Lifecycle Calculation & Notifications', () => {
     it('computes announcementAt as exactly 24 hours after challenge end_at', () => {
       const endAt = new Date('2026-11-30T23:59:59.000Z');

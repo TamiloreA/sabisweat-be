@@ -1,4 +1,5 @@
 import { supabase } from '../config/database';
+import { formatYearMonthInTimeZone } from '../utils/dateFormat';
 import * as streaksService from './streaksService';
 import * as challengeService from './challengeService';
 import {
@@ -165,17 +166,7 @@ export async function evaluateAchievements(
   const nowIso = now.toISOString();
 
   // Active month in user's timezone
-  let activeMonth: string;
-  try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-    });
-    activeMonth = formatter.format(now).slice(0, 7);
-  } catch {
-    activeMonth = nowIso.slice(0, 7);
-  }
+  const activeMonth = formatYearMonthInTimeZone(now, timezone);
 
   // 1. Fetch user profile
   const { data: profile } = await supabase

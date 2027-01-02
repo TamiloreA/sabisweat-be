@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import app from '../src/app';
@@ -21,6 +22,8 @@ const CLUB_UUID = 'a1b2c3d4-1111-4222-8333-abcdef123456';
 const CLUB_SHORT = 'a1b2c3d4';
 const TEST_USER_ID = '99999999-9999-4999-8999-999999999999';
 
+const TEST_JWT_SECRET = 'test-short-id-resolution-jwt-secret';
+
 function makeBearerToken(sub = TEST_USER_ID): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const payload = Buffer.from(
@@ -30,14 +33,20 @@ function makeBearerToken(sub = TEST_USER_ID): string {
       exp: Math.floor(Date.now() / 1000) + 3600,
     })
   ).toString('base64url');
-  return `Bearer ${header}.${payload}.test-sig`;
+  const sig = crypto
+    .createHmac('sha256', TEST_JWT_SECRET)
+    .update(`${header}.${payload}`)
+    .digest('base64url');
+  return `Bearer ${header}.${payload}.${sig}`;
 }
 
 describe('Short UUID Prefix (shortId) Resolution', () => {
+  const originalJwtSecret = process.env.SUPABASE_JWT_SECRET;
   let server: http.Server;
   let baseUrl: string;
 
   beforeAll((done) => {
+    process.env.SUPABASE_JWT_SECRET = TEST_JWT_SECRET;
     server = http.createServer(app);
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address() as AddressInfo;
@@ -47,6 +56,11 @@ describe('Short UUID Prefix (shortId) Resolution', () => {
   });
 
   afterAll((done) => {
+    if (originalJwtSecret === undefined) {
+      delete process.env.SUPABASE_JWT_SECRET;
+    } else {
+      process.env.SUPABASE_JWT_SECRET = originalJwtSecret;
+    }
     server.close(done);
   });
 

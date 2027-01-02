@@ -1,4 +1,5 @@
 import { getUserSupabase, supabase } from '../config/database';
+import { formatDateInTimeZone, isValidIanaTimeZone } from '../utils/dateFormat';
 
 export const STEP_GOAL_HISTORY_TABLE = 'user_step_goal_history';
 export const DAILY_STEPS_TABLE = 'daily_steps';
@@ -30,13 +31,7 @@ export interface StepGoalUpdateResult {
 }
 
 export function isValidTimeZone(tz?: string | null): tz is string {
-  if (!tz || typeof tz !== 'string' || !tz.trim()) return false;
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: tz.trim() }).format(new Date());
-    return true;
-  } catch {
-    return false;
-  }
+  return isValidIanaTimeZone(tz);
 }
 
 /**
@@ -44,17 +39,7 @@ export function isValidTimeZone(tz?: string | null): tz is string {
  */
 export function getLocalDateInTimezone(timeZone: string = DEFAULT_TIMEZONE, now: Date = new Date()): string {
   const safeTz = isValidTimeZone(timeZone) ? timeZone.trim() : 'UTC';
-  try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: safeTz,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    return formatter.format(now);
-  } catch {
-    return now.toISOString().slice(0, 10);
-  }
+  return formatDateInTimeZone(now, safeTz);
 }
 
 function isMissingSchemaError(error: any): boolean {

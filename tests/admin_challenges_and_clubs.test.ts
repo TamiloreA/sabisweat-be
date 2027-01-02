@@ -31,10 +31,10 @@ function createMockRes() {
 }
 
 describe('Admin Authorization (requireAdmin)', () => {
-  it('allows users with admin app_metadata or user_metadata claims', () => {
+  it('allows users with admin app_metadata or service_role claims and rejects user_metadata-only escalation', () => {
     expect(isAdminClaims({ sub: '1', id: '1', app_metadata: { is_admin: true } })).toBe(true);
     expect(isAdminClaims({ sub: '2', id: '2', app_metadata: { role: 'admin' } })).toBe(true);
-    expect(isAdminClaims({ sub: '3', id: '3', user_metadata: { is_admin: true } })).toBe(true);
+    expect(isAdminClaims({ sub: '3', id: '3', user_metadata: { is_admin: true } })).toBe(false);
     expect(isAdminClaims({ sub: '4', id: '4', role: 'service_role' })).toBe(true);
     expect(isAdminClaims({ sub: '5', id: '5', user_metadata: { role: 'member' } })).toBe(false);
   });

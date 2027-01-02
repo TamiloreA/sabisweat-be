@@ -1,9 +1,12 @@
+import crypto from 'crypto';
 import http from 'http';
 import type { AddressInfo } from 'net';
 import app from '../src/app';
 import { supabase } from '../src/config/database';
 import * as notificationDispatcher from '../src/services/notificationDispatcher';
 import { fetchAllBroadcastUserIds } from '../src/services/notificationBroadcastService';
+
+const TEST_JWT_SECRET = 'test-broadcast-notifications-jwt-secret';
 
 function makeToken(isAdmin = false): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
@@ -15,14 +18,20 @@ function makeToken(isAdmin = false): string {
       exp: Math.floor(Date.now() / 1000) + 3600,
     })
   ).toString('base64url');
-  return `Bearer ${header}.${payload}.sig`;
+  const sig = crypto
+    .createHmac('sha256', TEST_JWT_SECRET)
+    .update(`${header}.${payload}`)
+    .digest('base64url');
+  return `Bearer ${header}.${payload}.${sig}`;
 }
 
 describe('Broadcast Notifications (POST /admin/push/send-to-all & POST /notifications/broadcast)', () => {
+  const originalJwtSecret = process.env.SUPABASE_JWT_SECRET;
   let server: http.Server;
   let baseUrl: string;
 
   beforeAll((done) => {
+    process.env.SUPABASE_JWT_SECRET = TEST_JWT_SECRET;
     server = http.createServer(app);
     server.listen(0, '127.0.0.1', () => {
       const addr = server.address() as AddressInfo;
@@ -32,6 +41,11 @@ describe('Broadcast Notifications (POST /admin/push/send-to-all & POST /notifica
   });
 
   afterAll((done) => {
+    if (originalJwtSecret === undefined) {
+      delete process.env.SUPABASE_JWT_SECRET;
+    } else {
+      process.env.SUPABASE_JWT_SECRET = originalJwtSecret;
+    }
     server.close(done);
   });
 

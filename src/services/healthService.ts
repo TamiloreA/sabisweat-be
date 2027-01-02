@@ -1,4 +1,5 @@
 import { getUserSupabase, supabase } from '../config/database';
+import { formatDateInTimeZone } from '../utils/dateFormat';
 import {
   WeeklyReportData,
   WeeklyReportDailyBreakdown,
@@ -412,17 +413,7 @@ function addDays(dateStr: string, days: number): string {
 }
 
 function getTodayInTimezone(tz: string): string {
-  try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone: tz,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    });
-    return formatter.format(new Date());
-  } catch {
-    return new Date().toISOString().split('T')[0];
-  }
+  return formatDateInTimeZone(new Date(), tz);
 }
 
 function calcChangePercent(current: number, previous: number): number {

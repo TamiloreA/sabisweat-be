@@ -18,6 +18,7 @@
 
 import { randomUUID } from 'crypto';
 import { supabase } from '../config/database';
+import { getDateTimePartsInTimeZone } from '../utils/dateFormat';
 import { getApplicableGoalForDate } from './stepGoalHistoryService';
 import { PUSH_CATEGORIES } from '../models/notificationModel';
 import { dispatchNotification } from './notificationDispatcher';
@@ -129,35 +130,7 @@ export function getMemberLocalTime(
   date: Date = new Date(),
   timeZone: string = 'Africa/Lagos'
 ): LocalTimeParts {
-  try {
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-    const parts = formatter.formatToParts(date);
-    const getPart = (type: string) => parts.find((p) => p.type === type)?.value || '00';
-    const year = Number(getPart('year'));
-    const month = Number(getPart('month'));
-    const day = Number(getPart('day'));
-    const rawHour = Number(getPart('hour'));
-    const hour = rawHour === 24 ? 0 : rawHour;
-    const minute = Number(getPart('minute'));
-    const dateStr = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    return { year, month, day, hour, minute, dateStr };
-  } catch {
-    const year = date.getUTCFullYear();
-    const month = date.getUTCMonth() + 1;
-    const day = date.getUTCDate();
-    const hour = date.getUTCHours();
-    const minute = date.getUTCMinutes();
-    const dateStr = date.toISOString().slice(0, 10);
-    return { year, month, day, hour, minute, dateStr };
-  }
+  return getDateTimePartsInTimeZone(date, timeZone);
 }
 
 /**

@@ -1,6 +1,6 @@
 import path from 'path';
 import swaggerJsdoc from 'swagger-jsdoc';
-import { Application } from 'express';
+import { Application, NextFunction, Request, RequestHandler, Response } from 'express';
 import swaggerUi from 'swagger-ui-express';
 
 const options: swaggerJsdoc.Options = {
@@ -904,10 +904,20 @@ const options: swaggerJsdoc.Options = {
   ],
 };
 
-const specs = swaggerJsdoc(options);
+let cachedSwaggerSetupHandler: RequestHandler | null = null;
+
+function getSwaggerSetupHandler(): RequestHandler {
+  if (!cachedSwaggerSetupHandler) {
+    const specs = swaggerJsdoc(options);
+    cachedSwaggerSetupHandler = swaggerUi.setup(specs);
+  }
+  return cachedSwaggerSetupHandler;
+}
 
 export const setupSwagger = (app: Application): void => {
-  app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(specs));
+  app.use('/api-docs', swaggerUi.serve, (req: Request, res: Response, next: NextFunction) => {
+    return getSwaggerSetupHandler()(req, res, next);
+  });
 };
 
 export default setupSwagger;

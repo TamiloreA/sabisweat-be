@@ -25,6 +25,7 @@ import type { CompletedChallengeDetail } from '../models/achievementModel';
 import { handleChallengeCreatedEvent } from './notificationEventService';
 import { getGeoPriority } from '../utils/geoHierarchy';
 import { fetchDailyStepsForUsers, DailyStepRecord } from '../utils/dailyStepsQuery';
+import { formatDateInTimeZone } from '../utils/dateFormat';
 import { recordPointsTransaction } from './pointsService';
 import {
   isFullUuid,
@@ -174,17 +175,7 @@ export function resolveChallengeTimezone(challenge: any): string {
 }
 
 export function formatDateInTimezone(dateInput: string | Date, timezone: string): string {
-  try {
-    const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(d);
-  } catch {
-    return new Date(dateInput).toISOString().split('T')[0];
-  }
+  return formatDateInTimeZone(dateInput, timezone);
 }
 
 function formatStepsAsScore(steps: number): string {
@@ -1301,17 +1292,19 @@ export async function getLeaderboard(
   // 3. Get daily_steps aggregated per user for the challenge period (chunked & paginated past PostgREST 1,000-row cap)
   const stepsData = await fetchDailyStepsForUsers(participantIds, startDate, endDate);
 
-  // Aggregate daily steps and cumulative total per user (only counting on or after they joined)
+  // Pre-compute effectiveStart once per participant (instead of once per daily_steps row)
+  const effectiveStartByUser = new Map<string, string>();
   const userDailyMap = new Map<string, Map<string, number>>();
   for (const uid of participantIds) {
+    const pJoinedAt = partMap.get(uid);
+    const pJoinedDateStr = pJoinedAt ? formatDateInTimezone(pJoinedAt, challengeTimezone) : startDate;
+    effectiveStartByUser.set(uid, pJoinedDateStr > startDate ? pJoinedDateStr : startDate);
     userDailyMap.set(uid, new Map());
   }
 
   for (const row of stepsData ?? []) {
-    const pJoinedAt = partMap.get(row.user_id);
-    const pJoinedDateStr = pJoinedAt ? formatDateInTimezone(pJoinedAt, challengeTimezone) : startDate;
-    const effectiveStart = pJoinedDateStr > startDate ? pJoinedDateStr : startDate;
-      
+    const effectiveStart = effectiveStartByUser.get(row.user_id) ?? startDate;
+
     if (row.date >= effectiveStart && row.date <= endDate) {
       const userDays = userDailyMap.get(row.user_id);
       if (userDays) {

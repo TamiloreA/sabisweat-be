@@ -1,6 +1,7 @@
 import { randomUUID, randomBytes, timingSafeEqual } from 'crypto';
 import { supabase } from '../config/database';
 import { fetchDailyStepsForUsers } from '../utils/dailyStepsQuery';
+import { formatDateInTimeZone } from '../utils/dateFormat';
 import { AuthClaims } from '../middleware/auth';
 import {
   CreatePostInput,
@@ -2731,17 +2732,7 @@ export async function getMyPosts(
 }
 
 function formatDateInTimezone(dateInput: string | Date, timezone: string = 'Africa/Lagos'): string {
-  try {
-    const d = typeof dateInput === 'string' ? new Date(dateInput) : dateInput;
-    return new Intl.DateTimeFormat('en-CA', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    }).format(d);
-  } catch {
-    return new Date(dateInput).toISOString().split('T')[0];
-  }
+  return formatDateInTimeZone(dateInput, timezone);
 }
 
 function resolveHttpPhotoUrl(raw?: string | null): string | undefined {

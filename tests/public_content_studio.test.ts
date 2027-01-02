@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { optionalAuth } from '../src/middleware/auth';
 import * as publicPollsController from '../src/controllers/publicPollsController';
 import * as newsService from '../src/services/newsService';
@@ -22,36 +23,56 @@ function makeMockRes() {
   return res;
 }
 
+const TEST_JWT_SECRET = 'test-public-content-studio-jwt-secret';
+
 function makeJwt(payload: Record<string, any>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  return `${header}.${body}.sig`;
+  const sig = crypto
+    .createHmac('sha256', TEST_JWT_SECRET)
+    .update(`${header}.${body}`)
+    .digest('base64url');
+  return `${header}.${body}.${sig}`;
 }
 
 describe('Public Content Studio Endpoints (Trivia & Official Polls)', () => {
+  const originalJwtSecret = process.env.SUPABASE_JWT_SECRET;
+
+  beforeAll(() => {
+    process.env.SUPABASE_JWT_SECRET = TEST_JWT_SECRET;
+  });
+
+  afterAll(() => {
+    if (originalJwtSecret === undefined) {
+      delete process.env.SUPABASE_JWT_SECRET;
+    } else {
+      process.env.SUPABASE_JWT_SECRET = originalJwtSecret;
+    }
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
   describe('optionalAuth middleware', () => {
-    it('allows requests without an Authorization header', () => {
+    it('allows requests without an Authorization header', async () => {
       const req: any = { headers: {} };
       const res = makeMockRes();
       const next = jest.fn();
 
-      optionalAuth(req, res, next);
+      await optionalAuth(req, res, next);
 
       expect(next).toHaveBeenCalledTimes(1);
       expect(req.user).toBeUndefined();
     });
 
-    it('populates req.user when a valid Bearer JWT is provided', () => {
+    it('populates req.user when a valid Bearer JWT is provided', async () => {
       const token = makeJwt({ sub: 'user-123', exp: Math.floor(Date.now() / 1000) + 3600 });
       const req: any = { headers: { authorization: `Bearer ${token}` } };
       const res = makeMockRes();
       const next = jest.fn();
 
-      optionalAuth(req, res, next);
+      await optionalAuth(req, res, next);
 
       expect(next).toHaveBeenCalledTimes(1);
       expect(req.user?.id).toBe('user-123');

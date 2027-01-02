@@ -35,6 +35,11 @@ export const authClient: SupabaseClient = createClient(supabaseUrl, supabaseSecr
 // User-scoped client for operations that need to satisfy RLS using the user's token
 export const getUserSupabase = (token: string): SupabaseClient => {
   return createClient(supabaseUrl, supabaseSecretKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
     global: {
       headers: {
         Authorization: 'Bearer ' + token,
